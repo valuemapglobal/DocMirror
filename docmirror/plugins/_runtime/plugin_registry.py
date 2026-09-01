@@ -18,14 +18,82 @@ from docmirror.plugin_api import PluginProvider
 logger = logging.getLogger(__name__)
 
 _BUNDLED_POST_SEAL_DOMAINS = (
+    "audit_report",
     "bank_statement",
     "wechat_payment",
     "alipay_payment",
     "vat_invoice",
     "business_license",
     "credit_report",
+    "financial_statement",
+    "tax_return",
     "generic",
 )
+
+
+class _AliasProjector:
+    """Expose one projector under a configured document-type alias."""
+
+    def __init__(self, projector: Any, domain_name: str):
+        self._projector = projector
+        self._domain_name = domain_name
+
+    @property
+    def domain_name(self) -> str:
+        return self._domain_name
+
+    @property
+    def edition(self) -> str:
+        return str(getattr(self._projector, "edition", "") or "")
+
+    @property
+    def requires_license(self) -> bool:
+        return bool(getattr(self._projector, "requires_license", False))
+
+    def project(self, result: Any) -> dict[str, Any] | None:
+        bundle = self.project_bundle(result)
+        return bundle.json_payload() if bundle is not None else None
+
+    def project_bundle(
+        self,
+        result: Any,
+        *,
+        file_path: str = "",
+        file_id: str = "001",
+        document_id: str = "",
+    ) -> Any:
+        """Build an alias bundle without dropping plugin Markdown or dataset metadata."""
+        from docmirror.models.sealed import SealedParseResult
+        from docmirror.output.community_bundle import project_community_bundle
+        from docmirror.plugins._base.projector import load_projection_policy
+
+        if not isinstance(result, SealedParseResult):
+            raise TypeError(f"{type(self).__name__}.project expects SealedParseResult")
+        before = result.integrity_fingerprint
+        read_view = result.to_read_view()
+        derived = self._projector.derive(
+            read_view,
+            str(read_view.full_text or read_view.raw_text or ""),
+        )
+        semantic = copy.deepcopy(derived.semantic)
+        compact = semantic.get("compact_output")
+        if self._domain_name != "bank_statement" and isinstance(compact, dict):
+            # The bank-only v5 view cannot describe a different provider's
+            # schema. Aliases keep their existing normalized v4 contract.
+            compact.pop("business_view", None)
+        derived = derived.model_copy(update={"document_type": self._domain_name, "semantic": semantic})
+        bundle = project_community_bundle(
+            result,
+            file_path=file_path,
+            file_id=file_id,
+            document_id=document_id,
+            projection_data=derived.model_dump(mode="python"),
+            projection_policy=load_projection_policy(type(self._projector).__module__.rsplit(".", 1)[0]),
+        )
+        bundle.render_markdown()
+        if result.integrity_fingerprint != before or not result.verify_integrity():
+            raise RuntimeError("Post-seal projector changed the sealed snapshot")
+        return bundle
 
 
 class PluginRegistry:
@@ -197,26 +265,44 @@ class PluginRegistry:
         """Register bundled providers only after the canonical Seal boundary."""
         import yaml
 
-        for domain_name in _BUNDLED_POST_SEAL_DOMAINS:
-            package = f"docmirror.plugins.{domain_name}"
-            manifest = yaml.safe_load(files(package).joinpath("plugin.yaml").read_text(encoding="utf-8")) or {}
-            provider_config = dict(manifest.get("provider") or {})
-            module = importlib.import_module(f"{package}.community_plugin")
-            projector = getattr(module, "plugin")
-            self.register_provider(
-                PluginProvider(
-                    provider_id=f"bundled.{domain_name}",
-                    version=str(provider_config.get("version") or "community-1"),
-                    projectors=(projector,),
-                    resource_package=package,
-                    resources={
-                        str(name): str(relative_path)
-                        for name, relative_path in dict(manifest.get("resources") or {}).items()
-                    },
-                ),
-                manifest=manifest,
-                resource_root=files(package),
-            )
+        ordered_domains = (
+            "generic",
+            *(domain for domain in _BUNDLED_POST_SEAL_DOMAINS if domain != "generic"),
+        )
+        for domain_name in ordered_domains:
+            try:
+                package = f"docmirror.plugins.{domain_name}"
+                manifest = yaml.safe_load(files(package).joinpath("plugin.yaml").read_text(encoding="utf-8")) or {}
+                provider_config = dict(manifest.get("provider") or {})
+                module = importlib.import_module(f"{package}.community_plugin")
+                projector = getattr(module, "plugin")
+                projectors = [projector]
+                for alias in manifest.get("classification", {}).get("aliases") or []:
+                    alias_name = str(alias or "").strip()
+                    if alias_name:
+                        projectors.append(_AliasProjector(projector, alias_name))
+                self.register_provider(
+                    PluginProvider(
+                        provider_id=f"bundled.{domain_name}",
+                        version=str(provider_config.get("version") or "community-1"),
+                        projectors=tuple(projectors),
+                        resource_package=package,
+                        resources={
+                            str(name): str(relative_path)
+                            for name, relative_path in dict(manifest.get("resources") or {}).items()
+                        },
+                    ),
+                    manifest=manifest,
+                    resource_root=files(package),
+                )
+            except Exception as exc:
+                if domain_name == "generic":
+                    raise RuntimeError("Generic Community fallback projector failed to register") from exc
+                logger.warning(
+                    "[PluginRegistry] Bundled Community provider unavailable: %s: %s",
+                    domain_name,
+                    exc,
+                )
 
     def _discover_third_party_providers(self) -> None:
         """Load projector providers through pluggy only at the output boundary."""

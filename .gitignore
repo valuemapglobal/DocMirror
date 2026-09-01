@@ -9,6 +9,11 @@ dist/
 build/
 .eggs/
 
+
+## index
+AGENTS.md
+CLAUDE.md
+
 ## Environment
 .env
 .venv/
@@ -44,13 +49,18 @@ htmlcov/
 .coverage.*
 coverage.xml
 /tmp/
+.tmp/
 
 ## Parse output
 /output/
+/outputs/
 
 ## Distribution
 *.whl
 *.tar.gz
+
+*.tar.gz.sha256
+
 
 ## Cache
 .mypy_cache/
@@ -96,3 +106,5 @@ build/
 *.class
 *.jar
 *.war
+
+integrations

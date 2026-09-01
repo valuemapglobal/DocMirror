@@ -12,7 +12,9 @@ shaped output is DocMirror's own namespaced comments.
 from __future__ import annotations
 
 import html
+import json
 import re
+import unicodedata
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Any
@@ -22,6 +24,7 @@ from docmirror.tables.cell_normalizer import normalize_cell_line_breaks
 
 MARKDOWN_PROFILE_VERSION = "1.0"
 MARKDOWN_PROFILE_MARKER = f'<!-- docmirror:markdown-profile version="{MARKDOWN_PROFILE_VERSION}" -->'
+ENHANCED_READING_PROFILE_VERSION = "1.0"
 
 _IMAGE_MARKDOWN_RE = re.compile(r"(?<!\\)!\[[^\]]*\]\([^\n)]*\)")
 _IMAGE_REFERENCE_RE = re.compile(r"(?<!\\)!\[[^\]]*\]\s*\[[^\]]*\]")
@@ -457,6 +460,116 @@ def validate_markdown(markdown: str) -> list[str]:
     return list(dict.fromkeys(issues))
 
 
+def _source_ids_are_contiguous(ordered: list[str], source_ids: list[str]) -> bool:
+    return bool(source_ids) and any(
+        ordered[index : index + len(source_ids)] == source_ids for index in range(0, len(ordered) - len(source_ids) + 1)
+    )
+
+
+def _materialize_slice_reflow(
+    transform: Any,
+    node_by_id: dict[str, Any],
+) -> tuple[str, set[str]] | None:
+    """Materialize one exact source-slice reflow after conservation checks."""
+    source_ids = list(transform.source_node_ids)
+    if not source_ids or transform.anchor_node_id != source_ids[0]:
+        return None
+    source_nodes = {node_id: node_by_id.get(node_id) for node_id in source_ids}
+    if any(node is None for node in source_nodes.values()):
+        return None
+
+    ranges_by_node: dict[str, list[tuple[int, int]]] = {node_id: [] for node_id in source_ids}
+    rendered_slices: list[str] = []
+    for item in transform.output_slices:
+        node_id = str(item.node_id)
+        node = source_nodes.get(node_id)
+        if node is None:
+            return None
+        text = str(getattr(node, "text", "") or "")
+        start = int(item.start)
+        end = int(item.end)
+        if start < 0 or end <= start or end > len(text):
+            return None
+        fragment = text[start:end]
+        if not fragment.strip():
+            return None
+        ranges_by_node[node_id].append((start, end))
+        rendered_slices.append(fragment.strip())
+
+    for node_id, node in source_nodes.items():
+        text = str(getattr(node, "text", "") or "")
+        cursor = 0
+        for start, end in sorted(ranges_by_node[node_id]):
+            if start < cursor or text[cursor:start].strip():
+                return None
+            cursor = end
+        if text[cursor:].strip():
+            return None
+
+    return "\n\n".join(rendered_slices), set(source_ids[1:])
+
+
+def _enhanced_reading_state(
+    node_ids: list[Any],
+    node_by_id: dict[str, Any],
+    reading_projection: Any,
+) -> tuple[dict[str, str], set[str], int, str]:
+    """Validate and materialize source-conserving fragment joins."""
+    from docmirror.output.reading_projection import ReadingProjection
+
+    try:
+        projection = ReadingProjection.model_validate(reading_projection)
+    except Exception:
+        return {}, set(), 0, ""
+
+    ordered = [str(node_id) for node_id in node_ids]
+    text_overrides: dict[str, str] = {}
+    suppressed_node_ids: set[str] = set()
+    applied = 0
+    for transform in projection.transforms:
+        source_ids = list(transform.source_node_ids)
+        if not source_ids:
+            continue
+        if not _source_ids_are_contiguous(ordered, source_ids):
+            continue
+        if transform.kind == "reflow_slices":
+            materialized = _materialize_slice_reflow(transform, node_by_id)
+            if materialized is None:
+                continue
+            reflowed_text, suppressed = materialized
+            text_overrides[transform.anchor_node_id] = reflowed_text
+            suppressed_node_ids.update(suppressed)
+            applied += 1
+            continue
+        anchor = node_by_id.get(transform.anchor_node_id)
+        fragments = [node_by_id.get(node_id) for node_id in transform.fragment_node_ids]
+        if anchor is None or any(fragment is None for fragment in fragments):
+            continue
+        anchor_text = str(getattr(anchor, "text", "") or "")
+        fragment_texts = [str(getattr(fragment, "text", "") or "") for fragment in fragments]
+        if not anchor_text or any(not text for text in fragment_texts):
+            continue
+        text_overrides[transform.anchor_node_id] = anchor_text + "".join(fragment_texts)
+        suppressed_node_ids.update(transform.fragment_node_ids)
+        applied += 1
+    return text_overrides, suppressed_node_ids, applied, projection.plugin_id
+
+
+def _enhanced_profile_marker(plugin_id: str, transforms: int) -> str:
+    plugin = html.escape(str(plugin_id or "generic"), quote=True)
+    return (
+        f'<!-- docmirror:reading-profile version="{ENHANCED_READING_PROFILE_VERSION}" '
+        f'mode="enhanced" plugin="{plugin}" transforms="{transforms}" -->'
+    )
+
+
+def _mark_canonical_as_enhanced(markdown: str, plugin_id: str) -> str:
+    marker = _enhanced_profile_marker(plugin_id, 0)
+    if markdown.startswith(MARKDOWN_PROFILE_MARKER):
+        return markdown.replace(MARKDOWN_PROFILE_MARKER, f"{MARKDOWN_PROFILE_MARKER}\n\n{marker}", 1)
+    return f"{MARKDOWN_PROFILE_MARKER}\n\n{marker}\n\n{markdown.lstrip()}"
+
+
 class MarkdownRenderer:
     """Render all DocMirror Markdown through one DMP implementation."""
 
@@ -477,6 +590,52 @@ class MarkdownRenderer:
             self._render_parse_fallback(parts, result, page_sources)
         return self._finish(parts)
 
+    def render_enhanced_parse_result(
+        self,
+        result: Any,
+        reading_projection: Any = None,
+        *,
+        fallback_plugin_id: str = "generic",
+    ) -> str:
+        """Render an audited plugin reading projection without changing source nodes."""
+        page_sources = {
+            int(getattr(page, "page_number", index) or index): int(
+                getattr(page, "source_page_number", None) or getattr(page, "page_number", index) or index
+            )
+            for index, page in enumerate(getattr(result, "pages", None) or [], start=1)
+        }
+        flow = getattr(result, "document_flow", None)
+        nodes = list(getattr(flow, "nodes", None) or [])
+        reading_flows = list(getattr(flow, "reading_flow", None) or [])
+        if not nodes or not reading_flows:
+            return _mark_canonical_as_enhanced(self.render_parse_result(result), fallback_plugin_id)
+        node_ids = list(getattr(reading_flows[0], "node_ids", None) or [])
+        if not node_ids:
+            return _mark_canonical_as_enhanced(self.render_parse_result(result), fallback_plugin_id)
+        node_by_id = {str(getattr(node, "node_id", "") or ""): node for node in nodes}
+        text_overrides, suppressed_node_ids, applied, plugin_id = _enhanced_reading_state(
+            node_ids,
+            node_by_id,
+            reading_projection,
+        )
+        if applied == 0:
+            return _mark_canonical_as_enhanced(
+                self.render_parse_result(result),
+                plugin_id or fallback_plugin_id,
+            )
+        profile_marker = _enhanced_profile_marker(plugin_id or fallback_plugin_id, applied)
+        parts = [MARKDOWN_PROFILE_MARKER, profile_marker]
+        self._render_parse_flow(
+            parts,
+            result,
+            nodes,
+            reading_flows[0],
+            page_sources,
+            text_overrides=text_overrides,
+            suppressed_node_ids=suppressed_node_ids,
+        )
+        return self._finish(parts)
+
     def _render_parse_flow(
         self,
         parts: list[str],
@@ -484,7 +643,12 @@ class MarkdownRenderer:
         nodes: list[Any],
         reading_flow: Any,
         page_sources: dict[int, int],
+        *,
+        text_overrides: dict[str, str] | None = None,
+        suppressed_node_ids: set[str] | None = None,
     ) -> None:
+        text_overrides = text_overrides or {}
+        suppressed_node_ids = suppressed_node_ids or set()
         node_by_id = {str(getattr(node, "node_id", "") or ""): node for node in nodes}
         table_by_id = {
             str(getattr(table, "table_id", "") or ""): table
@@ -509,6 +673,8 @@ class MarkdownRenderer:
         current_page: int | None = None
         for node_id in list(getattr(reading_flow, "node_ids", None) or []):
             node_key = str(node_id)
+            if node_key in suppressed_node_ids:
+                continue
             if node_key in consumed_nodes:
                 continue
             consumed_nodes.add(node_key)
@@ -535,6 +701,7 @@ class MarkdownRenderer:
                 tables_by_page,
                 consumed_tables,
                 pages_with_text,
+                text_override=text_overrides.get(node_key),
             )
             parts.extend(rendered)
         for page in ordered_pages[page_cursor:]:
@@ -549,6 +716,8 @@ class MarkdownRenderer:
         tables_by_page: dict[int, list[Any]],
         consumed_tables: set[int],
         pages_with_text: set[int],
+        *,
+        text_override: str | None = None,
     ) -> list[str]:
         node_type = str(getattr(node, "type", "") or "")
         role = str(getattr(node, "role", "") or "")
@@ -580,7 +749,7 @@ class MarkdownRenderer:
             return [_image_marker()]
         if role == "key_value":
             return self._render_key_value(metadata.get("key", ""), metadata.get("value", ""))
-        text = getattr(node, "text", "")
+        text = text_override if text_override is not None else getattr(node, "text", "")
         if node_type == "heading":
             return self._render_heading(text, metadata.get("level", ""))
         if node_type == "list_item":
@@ -750,6 +919,194 @@ def render_markdown(result: Any) -> str:
     return DEFAULT_MARKDOWN_RENDERER.render_parse_result(result)
 
 
+def render_enhanced_markdown(
+    result: Any,
+    reading_projection: Any = None,
+    *,
+    fallback_plugin_id: str = "generic",
+) -> str:
+    """Render enhanced reading Markdown from validated plugin transformations."""
+    return DEFAULT_MARKDOWN_RENDERER.render_enhanced_parse_result(
+        result,
+        reading_projection,
+        fallback_plugin_id=fallback_plugin_id,
+    )
+
+
+def _semantic_source_table_overlays(semantic: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Return unambiguous dataset replacements for physical source tables."""
+
+    structure = semantic.get("structure") if isinstance(semantic.get("structure"), dict) else {}
+    physical_tables = {
+        str(table.get("id") or ""): table
+        for table in structure.get("source_tables") or []
+        if isinstance(table, dict) and table.get("id") and table.get("kind") != "logical_reconstruction"
+    }
+    datasets = {
+        str(dataset.get("id") or ""): dataset
+        for dataset in semantic.get("datasets") or []
+        if isinstance(dataset, dict) and dataset.get("id")
+    }
+    bound: dict[str, dict[str, set[str]]] = {}
+    for binding in semantic.get("bindings") or []:
+        if not isinstance(binding, dict):
+            continue
+        dataset_id = str(binding.get("dataset_id") or "")
+        record_id = str(binding.get("record_id") or "")
+        if dataset_id not in datasets or not record_id:
+            continue
+        for table_ref in binding.get("source_table_refs") or []:
+            table_id = str(table_ref or "")
+            if table_id in physical_tables:
+                bound.setdefault(dataset_id, {}).setdefault(table_id, set()).add(record_id)
+
+    overlays: dict[str, dict[str, Any]] = {}
+    conflicts: set[str] = set()
+    for dataset_id, dataset in datasets.items():
+        record_ids = {
+            str(row.get("record_id") or "")
+            for row in dataset.get("rows") or []
+            if isinstance(row, dict) and row.get("record_id")
+        }
+        if not record_ids:
+            continue
+        matches = [
+            table_id
+            for table_id, ids in bound.get(dataset_id, {}).items()
+            if ids == record_ids and len(dataset.get("rows") or []) == len(physical_tables[table_id].get("rows") or [])
+        ]
+        if len(matches) != 1:
+            continue
+        table_id = matches[0]
+        if table_id in overlays:
+            conflicts.add(table_id)
+        else:
+            overlays[table_id] = dataset
+    for table_id in conflicts:
+        overlays.pop(table_id, None)
+    return overlays
+
+
+def _semantic_heading_depth(block: dict[str, Any], text: str) -> int:
+    kind = str(block.get("kind") or "paragraph")
+    role = str(block.get("role") or "body")
+    level = str((block.get("extensions") or {}).get("level") or "").lower()
+    if kind == "heading" or role in {"heading", "title"}:
+        return {"h3": 3, "h4": 4, "h5": 5, "h6": 6}.get(level, 2)
+    normalized = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text))
+    if re.fullmatch(r"[一二三四五六七八九十百]+[、.．].{1,80}", normalized):
+        return 2
+    if re.fullmatch(r"(?:\d+[、.．]|[（(][一二三四五六七八九十百]+[）)]).{1,80}", normalized):
+        return 3
+    return 0
+
+
+def render_semantic_source_overlay_markdown(semantic: dict[str, Any]) -> str:
+    """Render source-ordered semantic blocks with verified dataset table overlays."""
+
+    def text(value: Any, *, single_line: bool = False) -> str:
+        if isinstance(value, (dict, list)):
+            value = json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+        escaped = _inline_single_line(value) if single_line else _escape_inline_text(value)
+        return escaped.text.strip()
+
+    def table(headers: list[Any], rows: list[list[Any]]) -> str:
+        return _render_gfm_table(
+            [text(value, single_line=True) for value in headers],
+            [[text(value, single_line=True) for value in row] for row in rows],
+        )
+
+    structure = semantic.get("structure") if isinstance(semantic.get("structure"), dict) else {}
+    document = semantic.get("document") if isinstance(semantic.get("document"), dict) else {}
+    source_tables = {
+        str(item.get("id") or ""): item
+        for item in structure.get("source_tables") or []
+        if isinstance(item, dict) and item.get("id")
+    }
+    overlays = _semantic_source_table_overlays(semantic)
+    blocks = [block for block in structure.get("blocks") or [] if isinstance(block, dict)]
+    blocks_by_id = {str(block.get("id") or ""): block for block in blocks if block.get("id")}
+    ordered = []
+    for flow in structure.get("reading_flows") or []:
+        if isinstance(flow, dict) and flow.get("node_ids"):
+            ordered = [blocks_by_id[str(node_id)] for node_id in flow["node_ids"] if str(node_id) in blocks_by_id]
+            if ordered:
+                break
+    if not ordered:
+        ordered = sorted(blocks, key=lambda block: (int(block.get("order") or 0), str(block.get("id") or "")))
+
+    title = text(document.get("title") or document.get("type") or "文档", single_line=True)
+    parts = [
+        MARKDOWN_PROFILE_MARKER,
+        '<!-- docmirror:reading-profile version="2.0" mode="enhanced" source="community-semantic" -->',
+        '<!-- docmirror:audit-reading strategy="source-overlay" -->',
+        f"# {title}",
+    ]
+    for label, value in (("文档类型", document.get("type")), ("页数", document.get("page_count"))):
+        if value not in (None, ""):
+            parts.append(f"**{label}:** {text(value, single_line=True)}")
+
+    current_page = 0
+    rendered_tables: set[str] = set()
+    for block in ordered:
+        page = max(1, int(block.get("page") or 1))
+        if page != current_page:
+            parts.append(_page_marker(page, page))
+            current_page = page
+        table_id = str(block.get("source_table_ref") or "")
+        if table_id:
+            if table_id in rendered_tables:
+                continue
+            rendered_tables.add(table_id)
+            dataset = overlays.get(table_id)
+            if dataset is not None:
+                columns = [
+                    column for column in dataset.get("columns") or [] if isinstance(column, dict) and column.get("key")
+                ]
+                keys = [str(column["key"]) for column in columns]
+                headers = [column.get("label") or column["key"] for column in columns]
+                rows = []
+                for row in dataset.get("rows") or []:
+                    if not isinstance(row, dict):
+                        continue
+                    raw = row.get("canonical_raw") if isinstance(row.get("canonical_raw"), dict) else {}
+                    normalized = row.get("normalized") if isinstance(row.get("normalized"), dict) else {}
+                    rows.append([raw[key] if key in raw else normalized.get(key) for key in keys])
+                rendered = table(headers, rows)
+            else:
+                source_table = source_tables.get(table_id, {})
+                rendered = table(
+                    list(source_table.get("headers") or []),
+                    [list(row) for row in source_table.get("rows") or [] if isinstance(row, list)],
+                )
+            if rendered:
+                parts.append(rendered)
+            continue
+
+        kind = str(block.get("kind") or "paragraph")
+        if kind in {"image", "figure"}:
+            parts.append(_image_marker())
+            continue
+        if kind == "key_value":
+            key = text(block.get("key"), single_line=True)
+            value = text(block.get("value"), single_line=True)
+            if key or value:
+                parts.append(f"**{key}:** {value}" if key else value)
+            continue
+        raw_value = block.get("text")
+        value = text(raw_value)
+        if not value:
+            continue
+        depth = _semantic_heading_depth(block, str(raw_value or ""))
+        parts.append(f"{'#' * depth} {text(raw_value, single_line=True)}" if depth else value)
+
+    markdown = "\n\n".join(part for part in parts if part).rstrip() + "\n"
+    issues = validate_markdown(markdown)
+    if issues:
+        raise MarkdownContractError("; ".join(issues))
+    return markdown
+
+
 def render_markdown_from_vnext(mirror: dict[str, Any]) -> str:
     """Render a Mirror vNext mapping using DMP 1.0."""
     return DEFAULT_MARKDOWN_RENDERER.render_mirror_vnext(mirror)
@@ -757,11 +1114,14 @@ def render_markdown_from_vnext(mirror: dict[str, Any]) -> str:
 
 __all__ = [
     "DEFAULT_MARKDOWN_RENDERER",
+    "ENHANCED_READING_PROFILE_VERSION",
     "MARKDOWN_PROFILE_MARKER",
     "MARKDOWN_PROFILE_VERSION",
     "MarkdownContractError",
     "MarkdownRenderer",
+    "render_enhanced_markdown",
     "render_markdown",
     "render_markdown_from_vnext",
+    "render_semantic_source_overlay_markdown",
     "validate_markdown",
 ]

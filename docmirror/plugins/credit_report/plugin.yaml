@@ -24,26 +24,719 @@ projection:
     overdue_records: 逾期记录
     inquiry_records: 查询记录
     public_records: 公共记录
+    report_notes: 说明
+    identity_documents: 身份证件
+    personal_report_metadata: 个人简版报告信息
+    personal_credit_summary_records: 个人简版信息概要
+    asset_disposition_records: 资产处置信息
+    guarantor_compensation_records: 垫款及保证人代偿信息
+    postpaid_records: 后付费记录
+    tax_arrears_records: 欠税记录
+    civil_judgment_records: 民事判决记录
+    enforcement_records: 强制执行记录
+    administrative_penalty_records: 行政处罚记录
+    enterprise_report_metadata: 报告信息
+    enterprise_section_presence: 企业报告章节存在性
+    enterprise_exchange_rates: 汇率信息
+    enterprise_report_identity: 企业报告身份标识
+    enterprise_dispute_overview: 异议处理概要
+    enterprise_credit_overview: 企业信用概要
+    enterprise_public_record_counts: 公共及非信贷记录条数
+    enterprise_recovery_summary: 被追偿业务概要
+    enterprise_overdue_summary: 逾期金额概要
+    enterprise_profile: 企业基本信息规范记录
+    enterprise_contributors: 主要出资人
+    enterprise_key_personnel: 主要人员
+    enterprise_credit_detail_groups: 信贷记录明细业务分组
+    enterprise_credit_accounts: 企业信贷账户
+    enterprise_account_annotations: 账户说明及标注
+    enterprise_interest_arrears: 欠息记录
+    enterprise_credit_facilities: 企业授信额度
+    enterprise_repayment_responsibility_accounts: 企业相关还款责任账户
+    enterprise_repayment_responsibility_group_details: 相关还款责任分组明细
+    enterprise_utility_payment_history: 公用事业历史缴费明细
+    enterprise_housing_fund_history: 住房公积金历史缴费明细
     residence_records: 居住信息
     employment_records: 职业信息
+    mobile_phone_records: 手机号码历史
+    spouse_records: 配偶信息
+    recovery_records: 被追偿信息
+    postpaid_payment_history: 后付费月度缴费记录
+    personal_detail_account_events: 账户补充事件
+    personal_detail_summary_records: 信息概要表
+    personal_detail_summary_cells: 信息概要单元格
+    statements: 信息主体声明
+    annotations: 异议标注
     repayment_liability_records: 相关还款责任信息
-  summary_facts: {credit_summary: credit_summary}
+    enterprise_capital_summary: 注册资本及主要出资人信息
+    enterprise_relationships: 关联关系
+    enterprise_facility_summary: 授信额度汇总
+    enterprise_current_credit_summary: 当前信贷信息概要
+    enterprise_closed_credit_summary: 已结清信贷信息概要
+    enterprise_displayed_credit_summary: 信贷记录明细分组汇总
+    enterprise_repayment_responsibility_summary: 相关还款责任信息概要
+    enterprise_attachment_accounts: 附件账户及业务清单
+    enterprise_credit_supplement: 信用记录补充信息
+    enterprise_attachment_credit_details: 附件信贷明细
+    enterprise_special_transactions: 特定交易提示
+    enterprise_public_utility_payment_records: 公用事业缴费记录
+    enterprise_public_tax_arrears_records: 欠税记录
+    enterprise_public_civil_judgment_records: 民事判决记录
+    enterprise_public_enforcement_records: 强制执行记录
+    enterprise_public_administrative_penalty_records: 行政处罚记录
+    enterprise_public_housing_fund_payment_records: 住房公积金缴费记录
+    enterprise_public_social_security_payment_records: 社会保险缴费记录
+    enterprise_public_license_records: 行政许可记录
+    enterprise_public_certification_records: 认证记录
+    enterprise_public_qualification_records: 资质认定记录
+    enterprise_public_award_records: 行政奖励记录
+    enterprise_public_export_quality_records: 出口商品质量记录
+    enterprise_public_inspection_exemption_records: 免验商品记录
+    enterprise_public_regulatory_supervision_records: 监管记录
+    enterprise_public_patent_records: 专利记录
+    enterprise_public_financing_restriction_records: 融资限制记录
+    enterprise_public_data_provider_statement_records: 数据提供机构说明
+    enterprise_public_credit_bureau_statement_records: 征信中心说明
+    enterprise_public_subject_statement_records: 信息主体声明
+    enterprise_public_dispute_annotation_records: 异议标注
+  summary_facts:
+    credit_summary: credit_summary
+    non_credit_transaction_summary: non_credit_transactions
+    public_record_summary: public_records
   internal_facts: [credit_extraction_audit]
+  internal_fields:
+    - document_label
+    - classification_source
+    - doc_type_hint_source
+    - user_doc_type_hint
+    - user_doc_type_hint_strength
+    - document_scene_refined
+    - layout_profile_id_refined
+    - layout_profile_refine_confidence
+    - mirror_expected_data_rows
+    - mirror_ltqg_enabled
+    - mirror_ltqg_passed_tables
+    - mirror_ltqg_skipped_tables
+    - mirror_quarantined_logical_count
+    - mirror_quarantined_physical_count
+    - personal_detail_expected_personal_report_metadata_count
+    - personal_detail_expected_identity_documents_count
+    - personal_detail_expected_mobile_phone_records_count
+    - personal_detail_expected_spouse_records_count
+    - personal_detail_expected_residence_records_count
+    - personal_detail_expected_employment_records_count
+    - personal_detail_expected_recovery_records_count
+    - personal_detail_expected_credit_lines_count
+    - personal_detail_expected_repayment_liability_records_count
+    - personal_detail_expected_repayment_records_count
+    - personal_detail_expected_overdue_records_count
+    - personal_detail_expected_postpaid_records_count
+    - personal_detail_expected_postpaid_payment_history_count
+    - personal_detail_expected_personal_detail_account_events_count
+    - personal_detail_expected_personal_detail_summary_records_count
+    - personal_detail_expected_personal_detail_summary_cells_count
+    - personal_detail_expected_public_records_count
+    - personal_detail_expected_statements_count
+    - personal_detail_expected_annotations_count
+  completeness:
+    personal_report_metadata:
+      basis: domain_fact_count
+      count_key: personal_detail_expected_personal_report_metadata_count
+      public_basis: personal_detail_source_header_count
+    identity_documents:
+      basis: domain_fact_count
+      count_key: personal_detail_expected_identity_documents_count
+      public_basis: personal_detail_source_header_count
+    mobile_phone_records:
+      basis: domain_fact_count
+      count_key: personal_detail_expected_mobile_phone_records_count
+      public_basis: personal_detail_source_sequence_count
+    spouse_records:
+      basis: domain_fact_count
+      count_key: personal_detail_expected_spouse_records_count
+      public_basis: personal_detail_source_structure_count
+    residence_records:
+      basis: domain_fact_count
+      count_key: personal_detail_expected_residence_records_count
+      public_basis: personal_detail_source_sequence_count
+    employment_records:
+      basis: domain_fact_count
+      count_key: personal_detail_expected_employment_records_count
+      public_basis: personal_detail_source_sequence_count
+    recovery_records:
+      basis: domain_fact_count
+      count_key: personal_detail_expected_recovery_records_count
+      public_basis: personal_detail_source_sequence_count
+    credit_lines:
+      basis: domain_fact_count
+      count_key: personal_detail_expected_credit_lines_count
+      public_basis: personal_detail_source_structure_count
+    repayment_liability_records:
+      basis: domain_fact_count
+      count_key: personal_detail_expected_repayment_liability_records_count
+      public_basis: personal_detail_source_sequence_count
+    repayment_records:
+      basis: domain_fact_count
+      count_key: personal_detail_expected_repayment_records_count
+      public_basis: personal_detail_repayment_grid_cell_count
+    overdue_records:
+      basis: domain_fact_count
+      count_key: personal_detail_expected_overdue_records_count
+      public_basis: personal_detail_derived_overdue_count
+    postpaid_records:
+      basis: domain_fact_count
+      count_key: personal_detail_expected_postpaid_records_count
+      public_basis: personal_detail_source_sequence_count
+    postpaid_payment_history:
+      basis: domain_fact_count
+      count_key: personal_detail_expected_postpaid_payment_history_count
+      public_basis: personal_detail_repayment_grid_cell_count
+    personal_detail_account_events:
+      basis: domain_fact_count
+      count_key: personal_detail_expected_personal_detail_account_events_count
+      public_basis: personal_detail_source_event_count
+    personal_detail_summary_records:
+      basis: domain_fact_count
+      count_key: personal_detail_expected_personal_detail_summary_records_count
+      public_basis: personal_detail_source_table_count
+    personal_detail_summary_cells:
+      basis: domain_fact_count
+      count_key: personal_detail_expected_personal_detail_summary_cells_count
+      public_basis: personal_detail_source_cell_count
+    public_records:
+      basis: domain_fact_count
+      count_key: personal_detail_expected_public_records_count
+      public_basis: personal_detail_source_sequence_count
+    statements:
+      basis: domain_fact_count
+      count_key: personal_detail_expected_statements_count
+      public_basis: personal_detail_source_marker_count
+    annotations:
+      basis: domain_fact_count
+      count_key: personal_detail_expected_annotations_count
+      public_basis: personal_detail_source_marker_count
   section_markers:
-    credit_accounts: [credit]
-    credit_lines: [credit]
-    repayment_records: [credit, repayment]
-    overdue_records: [credit, repayment]
-    public_records: [public]
-    inquiry_records: [inquir]
+    credit_accounts: [credit_details]
+    credit_lines: [credit_details]
+    repayment_liability_records: [credit_details]
+    repayment_records: [credit_details, repayment_history]
+    overdue_records: [credit_details, repayment_history]
+    public_records: [public_records]
+    inquiry_records: [inquiries]
+    report_notes: [notes]
+    identity_documents: [identity]
+    personal_report_metadata: [report_metadata]
+    personal_credit_summary_records: [credit_summary]
+    asset_disposition_records: [credit_details]
+    guarantor_compensation_records: [credit_details]
+    postpaid_records: [non_credit_transactions]
+    tax_arrears_records: [public_records]
+    civil_judgment_records: [public_records]
+    enforcement_records: [public_records]
+    administrative_penalty_records: [public_records]
+    residence_records: [basic_information]
+    employment_records: [basic_information]
+    mobile_phone_records: [basic_information]
+    spouse_records: [basic_information]
+    recovery_records: [credit_details]
+    postpaid_payment_history: [non_credit_transactions]
+    personal_detail_account_events: [credit_details]
+    personal_detail_summary_records: [credit_summary]
+    personal_detail_summary_cells: [credit_summary]
+    statements: [notes]
+    annotations: [notes]
+    enterprise_report_metadata: [report_metadata]
+    enterprise_section_presence: [report_metadata]
+    enterprise_exchange_rates: [notes]
+    enterprise_report_identity: [identity]
+    enterprise_dispute_overview: [credit_summary]
+    enterprise_credit_overview: [credit_summary]
+    enterprise_public_record_counts: [credit_summary]
+    enterprise_recovery_summary: [credit_summary]
+    enterprise_overdue_summary: [credit_summary]
+    enterprise_profile: [basic_information]
+    enterprise_contributors: [basic_information]
+    enterprise_key_personnel: [basic_information]
+    enterprise_credit_detail_groups: [credit_details]
+    enterprise_credit_accounts: [credit_details]
+    enterprise_interest_arrears: [credit_details]
+    enterprise_credit_facilities: [credit_details]
+    enterprise_repayment_responsibility_accounts: [credit_details]
+    enterprise_repayment_responsibility_group_details: [credit_details]
+    enterprise_account_annotations: [credit_details]
+    enterprise_utility_payment_history: [credit_supplement]
+    enterprise_housing_fund_history: [credit_supplement]
+    enterprise_capital_summary: [basic_information]
+    enterprise_relationships: [basic_information]
+    enterprise_facility_summary: [credit_summary]
+    enterprise_current_credit_summary: [credit_summary]
+    enterprise_closed_credit_summary: [credit_summary]
+    enterprise_displayed_credit_summary: [credit_details]
+    enterprise_repayment_responsibility_summary: [credit_summary]
+    enterprise_attachment_accounts: [credit_supplement]
+    enterprise_credit_supplement: [credit_supplement]
+    enterprise_attachment_credit_details: [credit_supplement]
+    enterprise_special_transactions: [credit_supplement]
+    enterprise_public_utility_payment_records: [public_records]
+    enterprise_public_tax_arrears_records: [public_records]
+    enterprise_public_civil_judgment_records: [public_records]
+    enterprise_public_enforcement_records: [public_records]
+    enterprise_public_administrative_penalty_records: [public_records]
+    enterprise_public_housing_fund_payment_records: [public_records]
+    enterprise_public_social_security_payment_records: [public_records]
+    enterprise_public_license_records: [public_records]
+    enterprise_public_certification_records: [public_records]
+    enterprise_public_qualification_records: [public_records]
+    enterprise_public_award_records: [public_records]
+    enterprise_public_export_quality_records: [public_records]
+    enterprise_public_inspection_exemption_records: [public_records]
+    enterprise_public_regulatory_supervision_records: [public_records]
+    enterprise_public_patent_records: [public_records]
+    enterprise_public_financing_restriction_records: [public_records]
+    enterprise_public_data_provider_statement_records: [public_records]
+    enterprise_public_credit_bureau_statement_records: [public_records]
+    enterprise_public_subject_statement_records: [public_records]
+    enterprise_public_dispute_annotation_records: [public_records]
   section_type_markers:
     信息概要: credit_summary
     基本信息: basic_information
     身份: identity
+    非信贷: non_credit_transactions
     信贷: credit_details
     还款: repayment_history
     公共: public_records
     查询: inquiries
+    说明: notes
+    报告信息: report_metadata
+    信用记录补充信息: credit_supplement
+  reading_columns:
+    credit_accounts:
+      - sequence
+      - account_type
+      - institution
+      - business_type
+      - credit_card_type
+      - account_identifier
+      - card_tail
+      - open_date
+      - snapshot_date
+      - due_date
+      - contract_maturity_date
+      - credit_line_expiry_date
+      - credit_line_validity_type
+      - close_date
+      - transfer_out_date
+      - termination_event_date
+      - termination_event_type
+      - currency
+      - account_currency
+      - reporting_amount_currency
+      - amount_unit
+      - reporting_amount_unit
+      - credit_limit
+      - credit_limit_status
+      - used_amount
+      - used_amount_status
+      - recent_6_month_average_used_amount
+      - maximum_used_amount
+      - recent_6_month_average_overdraft_balance
+      - maximum_overdraft_balance
+      - loan_amount
+      - loan_amount_status
+      - balance
+      - balance_status
+      - issuance_form
+      - account_state
+      - account_lifecycle_state
+      - card_activation_state
+      - activation_state
+      - payoff_state
+      - credit_quality_status
+    credit_lines:
+      - credit_line_id
+      - account_id
+      - account_identifier
+      - facility_type
+      - facility_product
+      - revolving_flag
+      - institution
+      - effective_date
+      - due_date
+      - snapshot_date
+      - total_limit
+      - total_limit_status
+      - used_limit
+      - used_limit_status
+      - available_limit
+      - available_limit_status
+      - facility_limit
+      - limit_identifier
+      - currency
+      - amount_unit
+      - account_state
+      - payoff_state
+    repayment_liability_records:
+      - sequence
+      - liability_date
+      - related_party_name
+      - institution
+      - business_type
+      - responsibility_amount
+      - balance
+      - currency
+    repayment_records:
+      - account_identifier
+      - year
+      - month
+      - status
+      - overdue_amount
+    overdue_records:
+      - sequence
+      - account_type
+      - institution
+      - business_type
+      - card_tail
+      - open_date
+      - overdue_months
+      - over_90_days_months
+      - current_overdue_status
+    inquiry_records:
+      - sequence
+      - inquiry_date
+      - institution
+      - reason
+      - inquiry_type
+    public_records:
+      - sequence
+      - record_type
+      - authority
+      - category
+      - start_date
+      - end_date
+      - content
+    report_notes:
+      - sequence
+      - content
+    identity_documents:
+      - sequence
+      - holder_name
+      - document_type
+      - document_number
+      - is_primary
+    personal_report_metadata:
+      - report_number
+      - report_time
+      - subject_name
+      - primary_id_type
+      - primary_id_number
+      - reporting_currency
+      - reporting_amount_unit
+      - reporting_amount_precision
+    personal_credit_summary_records:
+      - sequence
+      - summary_scope
+      - metric
+      - business_category
+      - value
+      - reporting_status
+    asset_disposition_records:
+      - sequence
+      - disposition_date
+      - asset_management_company
+      - received_debt_amount
+      - snapshot_date
+      - balance
+      - last_repayment_date
+    guarantor_compensation_records:
+      - sequence
+      - compensation_start_date
+      - guarantor
+      - cumulative_compensation_amount
+      - settlement_date
+      - settlement_state
+    postpaid_records:
+      - sequence
+      - institution
+      - business_type
+      - billing_month
+      - service_start_date
+      - payment_status
+      - current_arrears_amount
+    tax_arrears_records:
+      - sequence
+      - tax_authority
+      - statistics_date
+      - arrears_amount
+      - taxpayer_identifier
+    civil_judgment_records:
+      - sequence
+      - filing_court
+      - case_number
+      - cause
+      - filing_date
+      - closure_method
+      - claim_subject
+      - claim_amount
+      - judgment_effective_date
+    enforcement_records:
+      - sequence
+      - court
+      - case_number
+      - cause
+      - filing_date
+      - case_status
+      - closure_method
+      - closure_date
+      - requested_subject
+      - requested_amount
+      - executed_subject
+      - executed_amount
+    administrative_penalty_records:
+      - sequence
+      - authority
+      - document_number
+      - penalty_content
+      - penalty_amount
+      - effective_date
+      - end_date
+      - administrative_review_result
+    enterprise_report_metadata:
+      - report_edition
+      - report_number
+      - query_institution
+      - report_time
+    enterprise_exchange_rates:
+      - exchange_rate_usd_cny
+      - exchange_rate_effective_period
+    enterprise_profile:
+      - sequence
+      - economic_type
+      - organization_type
+      - enterprise_scale
+      - industry
+      - establishment_year
+      - registration_certificate_valid_through
+      - registered_address
+      - operating_address
+      - operating_status
+      - economic_type_source_institution
+      - organization_type_source_institution
+      - enterprise_scale_source_institution
+      - industry_source_institution
+      - establishment_year_source_institution
+      - registration_certificate_valid_through_source_institution
+      - registered_address_source_institution
+      - operating_address_source_institution
+      - operating_status_source_institution
+    enterprise_capital_summary:
+      - registered_capital_amount
+      - currency
+      - amount_unit
+      - contributor_count
+      - contributor_status
+      - source_institution
+      - update_date
+    enterprise_contributors:
+      - sequence
+      - role
+      - name
+      - identity_type
+      - identity_number
+      - ownership_percentage
+      - source_institution
+      - update_date
+    enterprise_key_personnel:
+      - sequence
+      - role
+      - name
+      - identity_type
+      - identity_number
+      - ownership_percentage
+      - source_institution
+      - update_date
+    enterprise_credit_accounts:
+      - sequence
+      - account_identifier
+      - institution
+      - business_type
+      - status
+      - open_date
+      - maturity_date
+      - close_date
+      - snapshot_date
+      - currency
+      - amount_unit
+      - loan_amount
+      - credit_limit
+      - balance
+      - five_tier_class
+      - overdue_total
+      - overdue_principal
+      - overdue_months
+      - current_overdue_status
+    enterprise_interest_arrears:
+      - sequence
+      - institution
+      - arrears_type
+      - arrears_balance
+      - balance_change_date
+      - snapshot_date
+      - currency
+      - amount_unit
+    enterprise_credit_facilities:
+      - institution
+      - facility_type
+      - facility_product
+      - revolving_flag
+      - effective_date
+      - maturity_date
+      - snapshot_date
+      - total_limit
+      - used_limit
+      - available_limit
+      - facility_limit
+      - currency
+      - amount_unit
+    enterprise_relationships:
+      - sequence
+      - relationship_type
+      - relationship_type_label
+      - name
+      - identity_type
+      - identity_number
+      - source_institution
+      - update_date
+    enterprise_facility_summary:
+      - facility_type
+      - total_limit
+      - used_limit
+      - available_limit
+      - utilization_rate
+      - currency
+      - amount_unit
+    enterprise_current_credit_summary:
+      - transaction_group
+      - business_category
+      - normal_account_count
+      - normal_balance
+      - attention_account_count
+      - attention_balance
+      - adverse_account_count
+      - adverse_balance
+      - total_account_count
+      - total_balance
+      - currency
+      - amount_unit
+    enterprise_closed_credit_summary:
+      - transaction_group
+      - business_category
+      - normal_account_count
+      - attention_account_count
+      - adverse_account_count
+      - total_account_count
+    enterprise_displayed_credit_summary:
+      - settlement_status
+      - transaction_group
+      - business_category
+      - institution
+      - business_type
+      - five_tier_class
+      - source_group_account_count
+      - source_account_count
+      - source_reported_amount
+      - amount_kind
+      - overdue_total
+      - overdue_principal
+      - advance_flag
+      - summary_scope
+      - currency
+      - amount_unit
+    enterprise_repayment_responsibility_summary:
+      - responsibility_type
+      - recovered_responsibility_amount
+      - recovered_account_count
+      - recovered_balance
+      - other_credit_responsibility_amount
+      - other_credit_account_count
+      - other_credit_balance
+      - other_credit_attention_balance
+      - other_credit_adverse_balance
+      - currency
+      - amount_unit
+    enterprise_attachment_accounts:
+      - business_category
+      - source_sequence
+      - attachment_record_type
+      - account_identifier
+      - institution
+      - business_type
+      - account_status
+      - five_tier_class
+      - source_page
+      - source_page_end
+    enterprise_credit_supplement:
+      - account_identifier
+      - institution
+      - business_type
+      - business_category
+      - report_date
+      - balance
+      - balance_change_date
+      - five_tier_class
+      - classification_date
+      - overdue_total
+      - overdue_principal
+      - overdue_months
+      - scheduled_repayment_date
+      - scheduled_repayment_amount
+      - actual_repayment_date
+      - actual_repayment_amount
+      - repayment_method
+      - remaining_periods
+      - currency
+      - amount_unit
+    enterprise_attachment_credit_details:
+      - business_category
+      - account_identifier
+      - institution
+      - business_type
+      - account_status
+      - open_date
+      - maturity_date
+      - currency
+      - amount_kind
+      - credit_limit
+      - loan_amount
+      - discount_amount
+      - instrument_amount
+      - guarantee_amount
+      - amount_unit
+      - close_date
+      - guarantee_type
+      - counter_guarantee_type
+      - deposit_ratio
+      - balance
+      - risk_exposure_amount
+      - five_tier_class
+      - five_tier_class_source
+      - credit_agreement_identifier
+      - credit_agreement_status
+      - snapshot_date
+      - last_repayment_date
+      - repayment_method
+      - advance_flag
+    enterprise_special_transactions:
+      - account_identifier
+      - institution
+      - business_type
+      - business_category
+      - transaction_type
+      - transaction_date
+      - transaction_amount
+      - due_date_change_months
+      - transaction_detail
+      - currency
+      - amount_unit
 
 resources:
   field_schema: resources/field_schema.yaml
@@ -54,8 +747,19 @@ projection_outputs:
   datasets:
     - credit_accounts
     - credit_lines
+    - repayment_liability_records
     - repayment_records
     - overdue_records
     - inquiry_records
     - public_records
+    - identity_documents
+    - personal_report_metadata
+    - personal_credit_summary_records
+    - asset_disposition_records
+    - guarantor_compensation_records
+    - postpaid_records
+    - tax_arrears_records
+    - civil_judgment_records
+    - enforcement_records
+    - administrative_penalty_records
   domain_fact_prefix: credit_report

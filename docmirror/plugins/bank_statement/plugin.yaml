@@ -7,10 +7,36 @@ provider:
   implementation: docmirror.plugins.bank_statement.community_plugin:plugin
 
 projection:
-  dataset_aliases: {records: transactions}
-  dataset_labels: {transactions: 交易流水}
-  dataset_types: {transactions: transaction}
+  dataset_aliases: {statement_header: statement_header, records: transactions}
+  dataset_labels: {statement_header: 流水表头, source_metadata: 来源业务元数据, transactions: 交易流水}
+  dataset_types: {statement_header: statement_header, source_metadata: source_metadata, transactions: transaction}
+  dataset_grains:
+    statement_header: one row per source statement/account period
+    source_metadata: one row per atomic scoped source metadata fact
+    transactions: one row per transaction
+  dataset_foreign_keys:
+    transactions:
+      - columns: [statement_header_id]
+        reference_dataset: statement_header
+        reference_columns: [record_id]
   section_type_markers: {交易: transactions}
+  completeness:
+    records:
+      basis: domain_fact_count
+      count_key: expected_primary_rows
+      public_basis: bank_expected_primary_rows
+      count_candidates:
+        - key: source_reported_transaction_count
+          public_basis: source_footer_transaction_count
+          minimum: 1
+        - key: expected_primary_rows
+          public_basis: bank_expected_primary_rows
+          minimum: 1
+      verification_status_key: extract_status
+      verified_statuses: [success]
+
+classification:
+  aliases: [bank_reconciliation]
 
 resources:
   table_styles: resources/table_styles.yaml
@@ -22,5 +48,7 @@ resources:
 projection_outputs:
   document_type: bank_statement
   datasets:
+    - statement_header
+    - source_metadata
     - transactions
   domain_fact_prefix: bank_statement

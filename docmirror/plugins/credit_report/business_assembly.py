@@ -20,12 +20,13 @@ from typing import Any
 
 from docmirror.plugins.credit_report.business_records import (
     derive_overdue_records,
-    extract_native_credit_business,
 )
+from docmirror.plugins.credit_report.variant_router import resolve_credit_report_variant
 
 _COLLECTION_ID_KEYS = {
     "credit_accounts": "account_id",
     "credit_lines": "credit_line_id",
+    "repayment_liability_records": "liability_id",
     "repayment_records": "repayment_id",
     "overdue_records": "overdue_id",
     "inquiry_records": "inquiry_id",
@@ -35,52 +36,138 @@ _COLLECTION_ID_KEYS = {
 _NORMALIZED_FIELDS: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {
     "credit_accounts": (
         ("account_id", ("account_id",)),
+        ("sequence", ("sequence",)),
         ("account_type", ("account_type",)),
         ("institution", ("management_institution", "institution")),
         ("business_type", ("business_type",)),
+        ("credit_card_type", ("credit_card_type",)),
+        ("business_category", ("business_category",)),
         ("account_identifier", ("account_identifier",)),
+        ("card_tail", ("card_tail",)),
         ("status", ("account_status", "status")),
         ("repayment_method", ("repayment_method",)),
+        ("issuance_form", ("issuance_form",)),
+        ("guarantee_type", ("guarantee_type",)),
+        ("special_transaction", ("special_transaction",)),
+        ("credit_agreement_identifier", ("credit_agreement_identifier",)),
+        ("history_status", ("history_status",)),
         ("co_borrower_flag", ("co_borrower_flag",)),
         ("repayment_frequency", ("repayment_frequency",)),
         ("repayment_periods", ("repayment_periods",)),
         ("open_date", ("open_date",)),
         ("due_date", ("due_date",)),
+        ("contract_maturity_date", ("contract_maturity_date", "due_date")),
+        ("credit_line_expiry_date", ("credit_line_expiry_date",)),
+        ("credit_line_validity_type", ("credit_line_validity_type",)),
         ("close_date", ("close_date",)),
+        ("transfer_out_date", ("transfer_out_date",)),
+        ("termination_event_date", ("termination_event_date",)),
+        ("termination_event_type", ("termination_event_type",)),
+        ("account_lifecycle_state", ("account_lifecycle_state",)),
+        ("card_activation_state", ("card_activation_state",)),
+        ("credit_quality_status", ("credit_quality_status",)),
         ("currency", ("currency",)),
+        ("account_currency", ("account_currency", "currency")),
+        ("reporting_amount_currency", ("reporting_amount_currency",)),
+        ("amount_unit", ("amount_unit",)),
+        ("reporting_amount_unit", ("reporting_amount_unit", "amount_unit")),
+        ("reporting_amount_precision", ("reporting_amount_precision",)),
         ("credit_limit", ("credit_limit",)),
         ("loan_amount", ("loan_amount",)),
         ("balance", ("balance",)),
-        ("snapshot_date", ("snapshot_date",)),
+        ("snapshot_date", ("snapshot_date", "information_as_of")),
         ("remaining_periods", ("remaining_periods",)),
         ("scheduled_payment", ("scheduled_payment",)),
         ("actual_payment", ("actual_payment",)),
         ("scheduled_payment_date", ("scheduled_payment_date",)),
+        ("billing_date", ("billing_date",)),
         ("last_repayment_date", ("last_repayment_date",)),
         ("current_overdue_periods", ("current_overdue_periods",)),
         ("current_overdue_amount", ("current_overdue_amount",)),
+        ("overdue_principal", ("overdue_principal",)),
         ("overdue_principal_31_60", ("overdue_principal_31_60",)),
         ("overdue_principal_61_90", ("overdue_principal_61_90",)),
         ("overdue_principal_91_180", ("overdue_principal_91_180",)),
         ("overdue_principal_over_180", ("overdue_principal_over_180",)),
         ("used_amount", ("used_amount",)),
+        ("recent_6_month_average_used_amount", ("recent_6_month_average_used_amount",)),
+        ("maximum_used_amount", ("maximum_used_amount",)),
+        (
+            "recent_6_month_average_overdraft_balance",
+            ("recent_6_month_average_overdraft_balance",),
+        ),
+        ("maximum_overdraft_balance", ("maximum_overdraft_balance",)),
+        ("unbilled_installment_balance", ("unbilled_installment_balance",)),
         ("overdue_amount", ("overdue_amount",)),
         ("five_tier_class", ("five_tier_class",)),
         ("ever_overdue", ("ever_overdue",)),
         ("current_overdue", ("current_overdue",)),
+        ("current_overdue_status", ("current_overdue_status",)),
         ("over_90_days", ("over_90_days",)),
         ("overdue_months", ("overdue_months_last_5y", "overdue_months")),
     ),
     "credit_lines": (
         ("credit_line_id", ("credit_line_id",)),
         ("account_id", ("account_id",)),
+        ("account_identifier", ("account_identifier",)),
+        ("institution", ("management_institution", "institution")),
         ("facility_type", ("facility_type",)),
+        ("facility_product", ("facility_product",)),
+        ("revolving_flag", ("revolving_flag",)),
+        ("effective_date", ("effective_date",)),
+        ("due_date", ("due_date",)),
+        ("validity_type", ("validity_type",)),
+        ("expiry_date", ("expiry_date",)),
+        ("snapshot_date", ("snapshot_date",)),
         ("total_limit", ("total_limit",)),
         ("used_limit", ("used_limit",)),
         ("available_limit", ("available_limit",)),
+        ("facility_limit", ("facility_limit",)),
+        ("limit_identifier", ("limit_identifier",)),
         ("currency", ("currency",)),
+        ("account_currency", ("account_currency", "currency")),
+        ("reporting_amount_currency", ("reporting_amount_currency",)),
         ("amount_unit", ("amount_unit",)),
+        ("reporting_amount_unit", ("reporting_amount_unit", "amount_unit")),
         ("status", ("account_status", "status")),
+    ),
+    "repayment_liability_records": (
+        ("liability_id", ("liability_id",)),
+        ("sequence", ("sequence",)),
+        ("account_identifier", ("account_identifier",)),
+        ("liability_date", ("liability_date", "responsibility_date")),
+        ("open_date", ("open_date",)),
+        ("due_date", ("due_date",)),
+        ("related_party_name", ("related_party_name",)),
+        ("related_party_id_type", ("related_party_id_type",)),
+        ("related_party_id_number", ("related_party_id_number",)),
+        ("institution", ("management_institution", "institution")),
+        ("business_type", ("business_type",)),
+        ("underlying_business_type", ("underlying_business_type", "business_type")),
+        ("snapshot_balance_business_type", ("snapshot_balance_business_type",)),
+        ("responsibility_type", ("responsibility_type",)),
+        ("responsibility_amount", ("responsibility_amount",)),
+        ("responsibility_amount_reported", ("responsibility_amount_reported",)),
+        ("responsibility_amount_status", ("responsibility_amount_status",)),
+        ("contract_number", ("contract_number",)),
+        ("contract_number_status", ("contract_number_status",)),
+        ("due_date_status", ("due_date_status",)),
+        ("loan_or_credit_amount", ("loan_or_credit_amount",)),
+        ("snapshot_date", ("snapshot_date",)),
+        ("balance", ("balance",)),
+        ("five_tier_class", ("five_tier_class",)),
+        ("overdue_total", ("overdue_total",)),
+        ("overdue_principal", ("overdue_principal",)),
+        (
+            "overdue_months_or_repayment_status",
+            ("overdue_months_or_repayment_status",),
+        ),
+        ("remaining_periods", ("remaining_periods",)),
+        ("continuation_complete", ("continuation_complete",)),
+        ("currency", ("currency",)),
+        ("reporting_amount_currency", ("reporting_amount_currency", "currency")),
+        ("amount_unit", ("amount_unit",)),
+        ("reporting_amount_unit", ("reporting_amount_unit", "amount_unit")),
     ),
     "repayment_records": (
         ("repayment_id", ("repayment_id",)),
@@ -94,14 +181,23 @@ _NORMALIZED_FIELDS: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {
     "overdue_records": (
         ("overdue_id", ("overdue_id",)),
         ("account_id", ("account_id",)),
+        ("sequence", ("sequence",)),
+        ("account_type", ("account_type",)),
+        ("institution", ("management_institution", "institution")),
+        ("business_type", ("business_type",)),
+        ("card_tail", ("card_tail",)),
+        ("open_date", ("open_date",)),
+        ("currency", ("currency",)),
         ("period_scope", ("period_scope",)),
         ("year", ("year",)),
         ("month", ("month",)),
         ("overdue_level", ("overdue_level",)),
         ("overdue_amount", ("overdue_amount",)),
         ("overdue_months", ("overdue_months",)),
+        ("over_90_days_months", ("over_90_days_months",)),
         ("five_tier_class", ("five_tier_class",)),
         ("current_overdue", ("current_overdue",)),
+        ("current_overdue_status", ("current_overdue_status",)),
         ("over_90_days", ("over_90_days",)),
     ),
     "inquiry_records": (
@@ -111,6 +207,8 @@ _NORMALIZED_FIELDS: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {
         ("inquiry_date", ("inquiry_date",)),
         ("institution", ("institution",)),
         ("reason", ("reason",)),
+        ("source_reason", ("source_reason",)),
+        ("query_channel", ("query_channel",)),
     ),
     "public_records": (
         ("public_record_id", ("public_record_id",)),
@@ -127,10 +225,18 @@ _NORMALIZED_FIELDS: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {
 _DATE_FIELDS = frozenset(
     {
         "open_date",
+        "effective_date",
         "due_date",
+        "contract_maturity_date",
+        "credit_line_expiry_date",
+        "expiry_date",
         "close_date",
+        "transfer_out_date",
+        "termination_event_date",
         "snapshot_date",
+        "liability_date",
         "last_repayment_date",
+        "billing_date",
         "inquiry_date",
         "start_date",
         "end_date",
@@ -142,11 +248,22 @@ _NUMBER_FIELDS = frozenset(
         "loan_amount",
         "balance",
         "used_amount",
+        "recent_6_month_average_used_amount",
+        "maximum_used_amount",
+        "recent_6_month_average_overdraft_balance",
+        "maximum_overdraft_balance",
+        "unbilled_installment_balance",
+        "responsibility_amount",
+        "loan_or_credit_amount",
         "overdue_amount",
+        "overdue_total",
+        "overdue_principal",
         "total_limit",
         "used_limit",
         "available_limit",
+        "facility_limit",
         "overdue_months",
+        "over_90_days_months",
         "overdue_level",
         "repayment_periods",
         "remaining_periods",
@@ -159,6 +276,7 @@ _NUMBER_FIELDS = frozenset(
         "overdue_principal_91_180",
         "overdue_principal_over_180",
         "sequence",
+        "reporting_amount_precision",
         "year",
         "month",
     }
@@ -280,6 +398,7 @@ def _ensure_record_id(collection: str, record: dict[str, Any], index: int) -> No
     else:
         prefix = {
             "credit_lines": "credit_line",
+            "repayment_liability_records": "repayment_liability",
             "overdue_records": "credit_overdue",
             "inquiry_records": "credit_inquiry",
             "public_records": "public_record",
@@ -297,6 +416,16 @@ def _business_identity(record: dict[str, Any]) -> tuple[str, ...]:
 
 def _natural_key(collection: str, record: dict[str, Any], index: int) -> tuple[Any, ...]:
     if collection == "credit_accounts":
+        # Personal-detail extractors assign category-local ordinal IDs from
+        # explicit account anchors. Prefer that structural identity over an
+        # OCR account identifier: the latter can accidentally contain a shared
+        # credit-agreement ID and would collapse distinct cards.
+        account_id = _compact(record.get("account_id"))
+        if re.fullmatch(
+            r"CREDIT_ACCOUNT:(?:NON_REVOLVING_LOAN|REVOLVING_LOAN|CREDIT_CARD):\d+",
+            account_id,
+        ):
+            return (collection, "structural_account_id", account_id)
         account_identifier = _identifier(record.get("account_identifier"))
         if account_identifier:
             return (collection, "account_identifier", account_identifier)
@@ -431,6 +560,65 @@ def _normalize_record(collection: str, record: dict[str, Any], index: int) -> di
         value = _normalized_value(target, value)
         if value not in (None, ""):
             normalized[target] = value
+    if collection == "credit_accounts":
+        account_type = str(normalized.get("account_type") or "")
+        status = str(normalized.get("status") or "").lower()
+        lifecycle = str(normalized.get("account_lifecycle_state") or "")
+        normalized["account_state"] = (
+            "open"
+            if lifecycle == "open" or (not lifecycle and status in {"active", "inactive"})
+            else "closed"
+            if lifecycle in {"closed", "settled", "transferred_out"}
+            or (not lifecycle and status in {"closed", "settled", "transferred_out"})
+            else "unknown"
+        )
+        card_activation_state = str(normalized.get("card_activation_state") or "")
+        if not card_activation_state:
+            card_activation_state = (
+                "not_activated"
+                if account_type == "credit_card" and status == "inactive"
+                else "not_reported"
+                if account_type == "credit_card"
+                else "not_applicable"
+            )
+            normalized["card_activation_state"] = card_activation_state
+        normalized["activation_state"] = {
+            "activated": "active",
+            "not_activated": "inactive",
+            "not_reported": "not_reported",
+            "not_applicable": "not_applicable",
+        }.get(card_activation_state, "not_reported")
+        normalized["payoff_state"] = (
+            "not_applicable"
+            if account_type == "credit_card"
+            else "settled"
+            if lifecycle == "settled" or (not lifecycle and status == "settled")
+            else "outstanding"
+            if lifecycle == "open" or (not lifecycle and status == "active")
+            else "unknown"
+        )
+        for field in ("credit_limit", "used_amount", "loan_amount", "balance"):
+            applicable = not (
+                (field in {"credit_limit", "used_amount"} and account_type == "loan")
+                or (field == "loan_amount" and account_type in {"credit_card", "credit_line"})
+            )
+            normalized[f"{field}_status"] = (
+                "reported"
+                if normalized.get(field) not in (None, "")
+                else "not_reported"
+                if applicable
+                else "not_applicable"
+            )
+    elif collection == "credit_lines":
+        status = str(normalized.get("status") or "").lower()
+        normalized["account_state"] = (
+            "open" if status in {"active", "inactive"} else "closed" if status in {"closed", "settled"} else "unknown"
+        )
+        normalized["payoff_state"] = (
+            "settled" if status in {"closed", "settled"} else "outstanding" if status == "active" else "unknown"
+        )
+        for field in ("total_limit", "used_limit", "available_limit"):
+            normalized[f"{field}_status"] = "reported" if normalized.get(field) not in (None, "") else "not_reported"
     out["normalized"] = normalized
     try:
         confidence = max(0.0, min(1.0, float(out.get("confidence") or 0.0)))
@@ -521,7 +709,8 @@ def _quarantined_fields(collections: dict[str, list[dict[str, Any]]]) -> list[di
     for collection, records in collections.items():
         id_key = _COLLECTION_ID_KEYS[collection]
         for record in records:
-            audit = record.get("audit") if isinstance(record.get("audit"), dict) else {}
+            raw_audit = record.get("audit")
+            audit: dict[str, Any] = dict(raw_audit) if isinstance(raw_audit, dict) else {}
             for reason_key in ("quarantined_fields", "type_mismatch"):
                 for field in audit.get(reason_key) or []:
                     out.append(
@@ -533,6 +722,34 @@ def _quarantined_fields(collections: dict[str, list[dict[str, Any]]]) -> list[di
                         }
                     )
     return out
+
+
+def _record_has_auditable_evidence(record: dict[str, Any]) -> bool:
+    """Return true only for traceable geometry/atom/structure references."""
+    refs = [
+        *list(record.get("source_refs") or []),
+        *list(record.get("source_cell_refs") or []),
+    ]
+    if record.get("evidence_ids") or record.get("bbox"):
+        return True
+    for ref in refs:
+        if not isinstance(ref, dict):
+            continue
+        if any(
+            ref.get(key) not in (None, "", [])
+            for key in (
+                "node_id",
+                "node_ids",
+                "evidence_id",
+                "evidence_ids",
+                "bbox",
+                "structure_id",
+                "grid_id",
+                "table_id",
+            )
+        ):
+            return True
+    return False
 
 
 def _build_audit(
@@ -550,7 +767,7 @@ def _build_audit(
     collection_audit: dict[str, Any] = {}
     issues: list[str] = []
     for name, records in collections.items():
-        with_evidence = sum(bool(record.get("source_refs") or record.get("source_cell_refs")) for record in records)
+        with_evidence = sum(_record_has_auditable_evidence(record) for record in records)
         evidence_coverage = round(with_evidence / len(records), 4) if records else None
         collection_conflicts = sum(item.get("collection") == name for item in conflicts)
         collection_audit[name] = {
@@ -571,7 +788,7 @@ def _build_audit(
             )
             if unresolved:
                 issues.append("unresolved_values:repayment_records.status")
-        if records and evidence_coverage < 1.0:
+        if records and evidence_coverage is not None and evidence_coverage < 1.0:
             issues.append(f"missing_evidence:{name}")
     reconciliations: list[dict[str, Any]] = []
     expected_accounts = credit_summary.get("reported_account_count")
@@ -592,6 +809,63 @@ def _build_audit(
         )
         if not matched:
             issues.append("reconciliation_failed:credit_account_count")
+    reported_balance = _number(credit_summary.get("reported_account_balance"))
+    if report_subtype == "enterprise" and reported_balance is not None:
+        accounts = collections["credit_accounts"]
+
+        def account_value(record: dict[str, Any], key: str) -> Any:
+            normalized = record.get("normalized")
+            if isinstance(normalized, dict) and normalized.get(key) not in (None, ""):
+                return normalized[key]
+            return record.get(key)
+
+        detail_balances = [
+            _number(account_value(account, "balance"))
+            for account in accounts
+            if account_value(account, "balance") not in (None, "")
+        ]
+        currencies = {str(account_value(account, "currency") or "") for account in accounts}
+        amount_units = {str(account_value(account, "amount_unit") or "") for account in accounts}
+        balances_are_comparable = bool(
+            credit_summary.get("account_population_comparable")
+            and len(detail_balances) == len(accounts)
+            and all(value is not None for value in detail_balances)
+            and len(currencies) == 1
+            and len(amount_units) == 1
+        )
+        balance_reconciliation: dict[str, Any] = {
+            "name": "credit_account_balance",
+            "expected": reported_balance,
+            "actual": None,
+            "difference": None,
+            "tolerance": None,
+            "matched": None,
+            "status": "not_comparable",
+        }
+        if len(currencies) == 1 and "" not in currencies:
+            balance_reconciliation["currency"] = next(iter(currencies))
+        if len(amount_units) == 1 and "" not in amount_units:
+            balance_reconciliation["amount_unit"] = next(iter(amount_units))
+        if balances_are_comparable:
+            detail_total = sum(Decimal(str(value)) for value in detail_balances if value is not None)
+            reported_total = Decimal(str(reported_balance))
+            difference = detail_total - reported_total
+            tolerance = Decimal("0.005") * Decimal(len(detail_balances) + 1)
+            within_tolerance = abs(difference) <= tolerance
+            balance_reconciliation.update(
+                {
+                    "actual": _number(detail_total),
+                    "difference": _number(difference),
+                    "tolerance": _number(tolerance),
+                    "matched": within_tolerance,
+                    "status": (
+                        "exact" if difference == 0 else "within_rounding_tolerance" if within_tolerance else "mismatch"
+                    ),
+                }
+            )
+            if not within_tolerance:
+                issues.append("reconciliation_failed:credit_account_balance")
+        reconciliations.append(balance_reconciliation)
     compact_text = re.sub(r"\s+", "", str(full_text or ""))
     if report_subtype == "personal_detail":
         if not collections["credit_accounts"] and (
@@ -608,11 +882,16 @@ def _build_audit(
         issues.append("candidate_conflicts")
     if quarantined:
         issues.append("quarantined_fields")
+    evidence_complete = all(
+        not summary["count"] or summary["evidence_coverage"] == 1.0 for summary in collection_audit.values()
+    )
     return {
         "schema_version": "credit_business.v1",
         "report_subtype": report_subtype,
         "content_mode": content_mode,
         **completeness,
+        "source_page_complete": completeness["document_complete"],
+        "evidence_complete": evidence_complete,
         "status": "pass" if not issues else "review",
         "collections": collection_audit,
         "conflicts": conflicts,
@@ -630,13 +909,15 @@ def assemble_credit_report_business(
     content_mode: str,
     existing_collections: dict[str, list[Any]] | None = None,
     existing_summary: dict[str, Any] | None = None,
+    variant: Any | None = None,
+    variant_input: Any | None = None,
 ) -> dict[str, Any]:
     """Assemble subtype candidates into one backward-compatible business view."""
     existing_collections = existing_collections or {}
-    native = extract_native_credit_business(
-        parse_result,
+    variant = variant or resolve_credit_report_variant(report_subtype, content_mode)
+    native = variant.extract_native_business(
+        parse_result if variant_input is None else variant_input,
         full_text,
-        report_subtype=report_subtype,
         content_mode=content_mode,
     )
     conflicts: list[dict[str, Any]] = []
@@ -667,8 +948,14 @@ def assemble_credit_report_business(
     )
     # Keep a stable public collection order in the returned mapping and audit.
     collections = {name: collections[name] for name in _COLLECTION_ID_KEYS}
+    from docmirror.plugins.credit_report.semantic_enrichment import (
+        enrich_credit_report_record_evidence,
+    )
 
-    native_summary = native.get("credit_summary") if isinstance(native.get("credit_summary"), dict) else {}
+    enrich_credit_report_record_evidence(parse_result, collections)
+
+    raw_native_summary = native.get("credit_summary")
+    native_summary: dict[str, Any] = dict(raw_native_summary) if isinstance(raw_native_summary, dict) else {}
     credit_summary = {
         **dict(existing_summary or {}),
         **dict(native_summary),

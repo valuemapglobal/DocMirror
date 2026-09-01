@@ -22,6 +22,7 @@ Downstream: ``input.canonical.assembler`` and the canonical middleware pipeline.
 from __future__ import annotations
 
 import logging
+import re
 import time
 import uuid
 from dataclasses import dataclass, replace
@@ -50,7 +51,6 @@ from .page_splitter import (
     confirm_document_plan_rotation,
     split_or_passthrough,
 )
-from .scanned_table_reconstructor import reconstruct_scanned_statement_table
 from .table_postprocessor import process_page_tables
 
 logger = logging.getLogger(__name__)
@@ -90,12 +90,42 @@ def _selected_page_indices(plane: Any, parse_policy: Any) -> set[int]:
     return set(selected or range(total))
 
 
-def _should_ocr_page(ocr_mode: str, page_atoms: list[Any]) -> bool:
+_RE_CJK = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
+_RE_REPEATED_CJK_RUN = re.compile(r"([\u3400-\u4dbf\u4e00-\u9fff])\1{2,}")
+
+
+def _has_suspicious_native_glyph_mapping(page_atoms: list[Any]) -> bool:
+    """Detect native PDF text whose CJK glyph map collapsed into repeated characters."""
+    texts = [str(getattr(atom, "text", "") or "") for atom in page_atoms]
+    total_cjk = sum(len(_RE_CJK.findall(text)) for text in texts)
+    if total_cjk < 80:
+        return False
+
+    repeated_chars = 0
+    repeated_atoms = 0
+    for text in texts:
+        matches = list(_RE_REPEATED_CJK_RUN.finditer(text))
+        if not matches:
+            continue
+        repeated_atoms += 1
+        repeated_chars += sum(len(match.group(0)) for match in matches)
+
+    return repeated_atoms >= 4 and repeated_chars >= 24 and repeated_chars / total_cjk >= 0.12
+
+
+def _should_ocr_page(
+    ocr_mode: str,
+    page_atoms: list[Any],
+    *,
+    native_text_suspicious: bool | None = None,
+) -> bool:
     if ocr_mode == "off":
         return False
     if ocr_mode == "force":
         return True
-    return not page_atoms
+    if native_text_suspicious is None:
+        native_text_suspicious = _has_suspicious_native_glyph_mapping(page_atoms)
+    return not page_atoms or native_text_suspicious
 
 
 def _ocr_blocks_for_pdf_page(
@@ -104,7 +134,7 @@ def _ocr_blocks_for_pdf_page(
     page_number: int,
     *,
     start_order: int = 0,
-) -> tuple[list[Block], Any | None]:
+) -> tuple[list[Block], Any | None, dict[str, Any]]:
     import fitz
 
     from docmirror.ocr.vision.rapidocr_engine import get_ocr_engine
@@ -113,7 +143,7 @@ def _ocr_blocks_for_pdf_page(
     zoom = 2.0
     with fitz.open(file_path) as doc:
         if page_index < 0 or page_index >= len(doc):
-            return [], None
+            return [], None, {}
         page = doc[page_index]
         pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
     image = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
@@ -123,6 +153,21 @@ def _ocr_blocks_for_pdf_page(
     words, rotation, selected_image, page_width, page_height, ocr_metrics = _select_ocr_orientation(
         image, get_ocr_engine(), zoom=zoom
     )
+    from docmirror.layout.normalization import hough_deskew_image
+
+    selected_image, deskew = hough_deskew_image(selected_image)
+    if deskew.get("applied") is True:
+        words = get_ocr_engine().detect_image_words(selected_image)
+        ocr_metrics = _ocr_orientation_metrics(words)
+        page_width = round(float(selected_image.shape[1]) / zoom, 4)
+        page_height = round(float(selected_image.shape[0]) / zoom, 4)
+    deskew = {
+        **deskew,
+        "ocr_rotation": rotation,
+        "normalized_page_width": page_width,
+        "normalized_page_height": page_height,
+        "zoom": zoom,
+    }
     blocks: list[Block] = []
     for index, word in enumerate(words):
         if len(word) < 5:
@@ -148,13 +193,18 @@ def _ocr_blocks_for_pdf_page(
                     "confidence": round(confidence, 4),
                     "ocr_rotation": rotation,
                     "ocr_orientation_score": ocr_metrics["score"],
+                    "ocr_deskew_method": deskew.get("method"),
+                    "ocr_deskew_applied": deskew.get("applied") is True,
+                    "ocr_deskew_angle": float(deskew.get("angle") or 0.0),
+                    "ocr_deskew_reason": deskew.get("reason"),
+                    "ocr_deskew_support_line_count": int(deskew.get("support_line_count") or 0),
                     "normalized_page_width": page_width,
                     "normalized_page_height": page_height,
                 },
                 evidence_ids=(block_id,),
             )
         )
-    return blocks, selected_image
+    return blocks, selected_image, deskew
 
 
 def _select_ocr_orientation(
@@ -192,7 +242,7 @@ def _select_ocr_orientation(
 def _needs_orientation_probe(metrics: dict[str, Any]) -> bool:
     if float(metrics["score"]) < 260:
         return True
-    if int(metrics["keywords"]) == 0 and int(metrics["long_cjk"]) < 8 and int(metrics["garbage_zero9"]) >= 3:
+    if int(metrics["coherent_text"]) == 0 and int(metrics["long_cjk"]) < 8 and int(metrics["garbage_zero9"]) >= 3:
         return True
     return False
 
@@ -214,37 +264,26 @@ def _rotate_image(image: Any, rotation: int) -> Any:
 def _ocr_orientation_metrics(words: list[Any]) -> dict[str, Any]:
     import re
 
-    keywords = (
-        "个人信用报告",
-        "报告编号",
-        "查询请求时间",
-        "身份信息",
-        "信贷交易信息",
-        "资产负债表",
-        "利润表",
-        "现金流量表",
-        "所有者权益变动表",
-        "合并所有者权益变动表",
-        "本年发生额",
-        "上年发生额",
-        "所有者权益合计",
-        "实收资本",
-        "资本公积",
-        "未分配利润",
-    )
     texts = [str(word[4] or "").strip() for word in words if len(word) >= 5 and str(word[4] or "").strip()]
     joined = " ".join(texts)
-    early_joined = " ".join(texts[:20])
-    keyword_hits = sum(joined.count(keyword) for keyword in keywords)
-    early_keyword_hits = sum(early_joined.count(keyword) for keyword in keywords)
     number_count = sum(1 for text in texts if re.search(r"\d[\d,]*(?:\.\d+)?", text))
     cjk_count = sum(1 for text in texts if re.search(r"[\u4e00-\u9fff]", text))
     long_cjk = sum(1 for text in texts if len(re.findall(r"[\u4e00-\u9fff]", text)) >= 2)
+    coherent_text = sum(
+        1
+        for text in texts
+        if len(re.findall(r"[\u4e00-\u9fff]", text)) >= 2 or bool(re.search(r"[A-Za-z]{4,}", text))
+    )
+    early_coherent_text = sum(
+        1
+        for text in texts[:20]
+        if len(re.findall(r"[\u4e00-\u9fff]", text)) >= 2 or bool(re.search(r"[A-Za-z]{4,}", text))
+    )
     garbage_zero9 = sum(1 for text in texts if re.fullmatch(r"[0Oo9]{3,}", text))
     score = (
         len(joined)
-        + keyword_hits * 60
-        + early_keyword_hits * 90
+        + coherent_text * 12
+        + early_coherent_text * 18
         + long_cjk * 6
         + number_count * 2
         + cjk_count
@@ -254,8 +293,8 @@ def _ocr_orientation_metrics(words: list[Any]) -> dict[str, Any]:
         "score": round(float(score), 4),
         "word_count": len(texts),
         "char_count": len(joined),
-        "keywords": keyword_hits,
-        "early_keywords": early_keyword_hits,
+        "coherent_text": coherent_text,
+        "early_coherent_text": early_coherent_text,
         "numbers": number_count,
         "cjk_tokens": cjk_count,
         "long_cjk": long_cjk,
@@ -359,12 +398,19 @@ def _ocr_logical_pages_for_pdf_page(
     """OCR one physical page and return one or more logical page results."""
     if not decision.should_split:
         ocr_result = _ocr_blocks_for_pdf_page(file_path, page_index, source_page_number)
-        if isinstance(ocr_result, tuple) and len(ocr_result) == 2:
+        if isinstance(ocr_result, tuple) and len(ocr_result) == 3:
+            blocks, selected_image, deskew = ocr_result
+        elif isinstance(ocr_result, tuple) and len(ocr_result) == 2:
             blocks, selected_image = ocr_result
+            deskew = {}
         else:  # Backward-compatible test/extension seam.
             blocks, selected_image = ocr_result, None
+            deskew = {}
         rotation = 0
         width, height = source_width, source_height
+        rotation = int(deskew.get("ocr_rotation") or 0) % 360
+        width = float(deskew.get("normalized_page_width") or width)
+        height = float(deskew.get("normalized_page_height") or height)
         for block in blocks:
             attrs = block.attrs or {}
             rotation = int(attrs.get("ocr_rotation") or 0) % 360
@@ -372,6 +418,11 @@ def _ocr_logical_pages_for_pdf_page(
             height = float(attrs.get("normalized_page_height") or height)
             break
         matrix = rotation_matrix(source_width, source_height, rotation)
+        matrix = _compose_pixel_affine(
+            deskew.get("forward_matrix"),
+            matrix,
+            zoom=float(deskew.get("zoom") or 2.0),
+        )
         transform = _logical_page_transform(
             source_page_number=source_page_number,
             matrix=matrix,
@@ -383,6 +434,7 @@ def _ocr_logical_pages_for_pdf_page(
             confidence=decision.confidence,
             width=width,
             height=height,
+            deskew=deskew,
         )
         repaged = _repage_blocks(blocks, logical_start, source_page_number)
         return [
@@ -439,6 +491,11 @@ def _ocr_logical_pages_for_pdf_page(
     out: list[_OcrLogicalPage] = []
     for offset, page_slice in enumerate(slices):
         logical_page_number = logical_start + offset
+        from docmirror.layout.normalization import hough_deskew_image
+
+        deskewed_image, deskew = hough_deskew_image(page_slice.image)
+        deskewed_width = round(float(deskewed_image.shape[1]) / zoom, 4)
+        deskewed_height = round(float(deskewed_image.shape[0]) / zoom, 4)
         is_full_page = bool(full_words) and (
             len(slices) == 1
             and page_slice.crop_bbox_oriented[0] == 0.0
@@ -446,33 +503,44 @@ def _ocr_logical_pages_for_pdf_page(
             and abs(page_slice.width - _page_width) < 1.0
             and abs(page_slice.height - _page_height) < 1.0
         )
-        words = full_words if is_full_page else engine.detect_image_words(page_slice.image)
-        metrics = full_metrics if is_full_page else _ocr_orientation_metrics(words)
+        words = (
+            full_words
+            if is_full_page and deskew.get("applied") is not True
+            else engine.detect_image_words(deskewed_image)
+        )
+        metrics = (
+            full_metrics
+            if is_full_page and deskew.get("applied") is not True
+            else _ocr_orientation_metrics(words)
+        )
         blocks = _ocr_words_to_blocks(
             words,
             logical_page_number=logical_page_number,
             source_page_number=source_page_number,
             rotation=rotation,
             zoom=zoom,
-            page_width=page_slice.width,
-            page_height=page_slice.height,
+            page_width=deskewed_width,
+            page_height=deskewed_height,
             metrics=metrics,
+            deskew=deskew,
         )
         transform = _logical_page_transform_from_slice(
             page_slice,
             source_page_number=source_page_number,
-            width=page_slice.width,
-            height=page_slice.height,
+            width=deskewed_width,
+            height=deskewed_height,
+            deskew=deskew,
+            zoom=zoom,
         )
         out.append(
             _OcrLogicalPage(
                 page_number=logical_page_number,
                 source_page_number=source_page_number,
-                width=page_slice.width,
-                height=page_slice.height,
+                width=deskewed_width,
+                height=deskewed_height,
                 blocks=tuple(blocks),
                 coordinate_transform=transform,
-                image=page_slice.image,
+                image=deskewed_image,
             )
         )
     return out
@@ -488,7 +556,9 @@ def _ocr_words_to_blocks(
     page_width: float,
     page_height: float,
     metrics: dict[str, Any],
+    deskew: dict[str, Any] | None = None,
 ) -> list[Block]:
+    deskew = dict(deskew or {})
     blocks: list[Block] = []
     for index, word in enumerate(words):
         if len(word) < 5:
@@ -514,6 +584,11 @@ def _ocr_words_to_blocks(
                     "confidence": round(confidence, 4),
                     "ocr_rotation": rotation,
                     "ocr_orientation_score": metrics["score"],
+                    "ocr_deskew_method": deskew.get("method"),
+                    "ocr_deskew_applied": deskew.get("applied") is True,
+                    "ocr_deskew_angle": float(deskew.get("angle") or 0.0),
+                    "ocr_deskew_reason": deskew.get("reason"),
+                    "ocr_deskew_support_line_count": int(deskew.get("support_line_count") or 0),
                     "normalized_page_width": page_width,
                     "normalized_page_height": page_height,
                     "source_page_number": source_page_number,
@@ -546,11 +621,15 @@ def _logical_page_transform_from_slice(
     source_page_number: int,
     width: float,
     height: float,
+    deskew: dict[str, Any] | None = None,
+    zoom: float = 1.0,
 ) -> dict[str, Any]:
+    deskew = dict(deskew or {})
+    matrix = _compose_pixel_affine(deskew.get("forward_matrix"), page_slice.source_to_logical, zoom=zoom)
     return _logical_page_transform(
         source_page_number=source_page_number,
-        matrix=page_slice.source_to_logical,
-        inverse_matrix=page_slice.logical_to_source,
+        matrix=matrix,
+        inverse_matrix=invert_matrix(matrix),
         source_crop_bbox=page_slice.source_crop_bbox,
         rotation=page_slice.selected_rotation,
         split_kind="two_page_spread",
@@ -558,6 +637,7 @@ def _logical_page_transform_from_slice(
         confidence=page_slice.split_confidence,
         width=width,
         height=height,
+        deskew=deskew,
     )
 
 
@@ -573,13 +653,34 @@ def _logical_page_transform(
     confidence: float,
     width: float,
     height: float,
+    deskew: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    deskew = dict(deskew or {})
+    decomposition: dict[str, Any] = {
+        "kind": split_kind,
+        "segment_index": segment_index,
+        "selected_rotation": int(rotation) % 360,
+        "confidence": round(float(confidence), 4),
+    }
+    deskew_metadata: dict[str, Any] = {}
+    if deskew:
+        deskew_metadata = {
+            "deskew_angle": float(deskew.get("angle") or 0.0),
+            "deskew_applied": deskew.get("applied") is True,
+            "deskew_method": str(deskew.get("method") or "hough_lines_p_v1"),
+            "deskew_reason": str(deskew.get("reason") or "not_evaluated"),
+        }
+        decomposition.update(
+            deskew_metadata,
+            deskew_support_line_count=int(deskew.get("support_line_count") or 0),
+        )
     return {
         "source_page_number": source_page_number,
         "source_page_id": f"source-page:{source_page_number:04d}",
         "source_crop_bbox": [round(value, 4) for value in source_crop_bbox],
         "source_rotation": 0,
         "normalized_rotation": 0,
+        **deskew_metadata,
         "content_rotation_applied": int(rotation) % 360,
         "matrix": matrix,
         "inverse_matrix": inverse_matrix,
@@ -587,13 +688,36 @@ def _logical_page_transform(
         "source_height": float(source_crop_bbox[3] - source_crop_bbox[1]),
         "display_width": width,
         "display_height": height,
-        "decomposition": {
-            "kind": split_kind,
-            "segment_index": segment_index,
-            "selected_rotation": int(rotation) % 360,
-            "confidence": round(float(confidence), 4),
-        },
+        "decomposition": decomposition,
     }
+
+
+def _compose_pixel_affine(
+    pixel_matrix: Any,
+    source_to_logical: list[list[float]],
+    *,
+    zoom: float,
+) -> list[list[float]]:
+    """Compose a logical-image pixel affine into the PDF-point transform."""
+
+    if not (
+        isinstance(pixel_matrix, list)
+        and len(pixel_matrix) == 3
+        and all(isinstance(row, list) and len(row) == 3 for row in pixel_matrix)
+        and zoom > 0.0
+    ):
+        return source_to_logical
+    point_matrix = [[float(value) for value in row] for row in pixel_matrix]
+    point_matrix[0][2] /= zoom
+    point_matrix[1][2] /= zoom
+    return _matmul3(point_matrix, source_to_logical)
+
+
+def _matmul3(left: list[list[float]], right: list[list[float]]) -> list[list[float]]:
+    return [
+        [sum(float(left[row][inner]) * float(right[inner][col]) for inner in range(3)) for col in range(3)]
+        for row in range(3)
+    ]
 
 
 def _page_layout_from_blocks(
@@ -621,17 +745,6 @@ def _page_layout_from_blocks(
         for scanned_table in scanned_tables:
             blocks = _remove_table_owned_text_blocks(blocks, scanned_table)
         blocks.extend(scanned_tables)
-    else:
-        scanned_table = reconstruct_scanned_statement_table(
-            blocks,
-            page_number=logical_page_number,
-            page_width=width,
-            page_height=height,
-            start_order=len(blocks),
-        )
-        if scanned_table is not None:
-            blocks = _remove_table_owned_text_blocks(blocks, scanned_table)
-            blocks.append(scanned_table)
     return PageLayout(
         page_number=logical_page_number,
         width=width,
@@ -668,6 +781,41 @@ def _block_full_text(block: Block) -> str:
     if isinstance(block.raw_content, str):
         return block.raw_content
     return ""
+
+
+def _block_has_meaningful_content(block: Block) -> bool:
+    """Return whether a physical block carries document content.
+
+    A PDF page can contain only an empty graphics-state/content stream. Such
+    pages must not turn an otherwise native document into a hybrid document
+    merely because the OCR router inspected them. Text, tables, key/value
+    payloads, formulas, and source images are content-bearing; a page that
+    produced no such block is neutral.
+    """
+
+    if _block_full_text(block).strip():
+        return True
+    if block.block_type == "image":
+        return bool(block.raw_content is not None or block.evidence_ids)
+    if block.block_type == "key_value" and isinstance(block.raw_content, dict):
+        return any(str(key or "").strip() or str(value or "").strip() for key, value in block.raw_content.items())
+    return False
+
+
+def _content_acquisition_modes(pages: list[PageLayout]) -> tuple[bool, bool]:
+    """Return ``(has_scanned, has_native)`` for content-bearing pages.
+
+    If the whole selection is empty, retain the historical page-mode result
+    rather than guessing a route. The important distinction is that an empty
+    leading, middle, or trailing page is neutral when other pages have content.
+    """
+
+    content_pages = [page for page in pages if any(_block_has_meaningful_content(block) for block in page.blocks)]
+    routed_pages = content_pages or pages
+    return (
+        any(page.is_scanned for page in routed_pages),
+        any(not page.is_scanned for page in routed_pages),
+    )
 
 
 def _native_text_blocks(page_atoms: list[Any], *, page_number: int) -> list[Block]:
@@ -744,9 +892,16 @@ def _join_native_words(words: list[str]) -> str:
     return out
 
 
-def _native_table_blocks(plane: Any, *, page_id: str, page_number: int) -> list[Block]:
+def _native_table_blocks(
+    plane: Any,
+    *,
+    page_id: str,
+    page_number: int,
+    candidates: list[dict[str, Any]] | None = None,
+) -> list[Block]:
     """Project EvidencePlane table candidates into physical canonical blocks."""
-    candidates = list((getattr(plane.evidence, "indexes", None) or {}).get("table_candidates") or [])
+    if candidates is None:
+        candidates = list((getattr(plane.evidence, "indexes", None) or {}).get("table_candidates") or [])
     blocks: list[Block] = []
     for candidate in candidates:
         if str(candidate.get("page_id") or "") != page_id:
@@ -953,6 +1108,7 @@ class CoreExtractor:
         self._seal_detector_fn = seal_detector_fn
         self._layout_detector = None
         self._max_page_concurrency = resolve_max_page_concurrency(max_page_concurrency)
+        self.native_page_execution_stats: dict[str, Any] = {}
         self._model_render_dpi = model_render_dpi
 
         # Formula recognition engine (Strategy pattern: UniMERNet ONNX > rapid_latex_ocr > empty)
@@ -1005,8 +1161,22 @@ class CoreExtractor:
         correction_locale = getattr(parse_policy, "ocr_locale", None)
         correction_pack_ids = tuple(getattr(parse_policy, "ocr_correction_packs", ()) or ())
         correction_domain = str(getattr(getattr(parse_policy, "doc_type_hint", None), "value", "") or "") or None
-        plane = await asyncio.to_thread(EvidencePlaneBuilder().build, str(file_path))
+        on_progress = options.get("on_progress")
+        if on_progress:
+            on_progress("load_document", 0.0, "Loading document evidence...")
+        builder = EvidencePlaneBuilder(max_page_workers=self._max_page_concurrency)
+        plane = await asyncio.to_thread(builder.build, str(file_path))
+        self.native_page_execution_stats = dict(getattr(builder, "execution_stats", {}))
         selected_indices = _selected_page_indices(plane, parse_policy)
+        selected_pages = [page for page in plane.pages if page.page_index in selected_indices]
+        selected_page_count = len(selected_pages)
+        if on_progress:
+            on_progress("load_document", 100.0, f"Loaded {len(plane.pages)} document pages")
+            on_progress(
+                "page_extraction",
+                0.0,
+                f"Extracting 0/{selected_page_count} pages...",
+            )
         page_split_mode = getattr(parse_policy, "page_split", "auto")
         if ocr_mode == "off":
             page_split_mode = "off"
@@ -1028,16 +1198,44 @@ class CoreExtractor:
         )
         pages: list[PageLayout] = []
         page_evidence_bundles: list[dict[str, Any]] = []
+        selected_page_ids = {page.page_id for page in plane.pages if page.page_index in selected_indices}
+        selected_native_atoms = [
+            atom
+            for atom in plane.evidence.text_atoms
+            if atom.page_id in selected_page_ids and str(atom.text or "").strip()
+        ]
+        document_native_text_suspicious = _has_suspicious_native_glyph_mapping(selected_native_atoms)
+        native_text_ocr_fallback_pages: list[int] = []
+        native_text_ocr_failed_pages: list[int] = []
+        completed_page_count = 0
+
+        # Reuse page-local views of the unchanged evidence. Previously each
+        # page scanned all document atoms and all native table candidates.
+        native_atoms_by_page: dict[str, list[Any]] = {}
+        for atom in plane.evidence.text_atoms:
+            if str(atom.text or "").strip():
+                native_atoms_by_page.setdefault(atom.page_id, []).append(atom)
+        native_tables_by_page: dict[str, list[dict[str, Any]]] = {}
+        for candidate in (getattr(plane.evidence, "indexes", None) or {}).get("table_candidates") or []:
+            native_tables_by_page.setdefault(str(candidate.get("page_id") or ""), []).append(candidate)
+
+        def report_page_complete() -> None:
+            nonlocal completed_page_count
+            completed_page_count += 1
+            if on_progress:
+                pct = completed_page_count / max(selected_page_count, 1) * 100.0
+                on_progress(
+                    "page_extraction",
+                    pct,
+                    f"Extracted page {completed_page_count}/{selected_page_count}",
+                )
+
         for page in plane.pages:
             if page.page_index not in selected_indices:
                 continue
             source_page_number = int(page.page_number)
             logical_start = spread_plan.logical_start_for(source_page_number)
-            page_atoms = [
-                atom
-                for atom in plane.evidence.text_atoms
-                if atom.page_id == page.page_id and str(atom.text or "").strip()
-            ]
+            page_atoms = native_atoms_by_page.get(page.page_id, [])
             blocks = _native_text_blocks(page_atoms, page_number=logical_start)
             split_decision = spread_plan.decision_for(source_page_number)
             if not bool(getattr(split_decision, "should_split", False)):
@@ -1046,10 +1244,18 @@ class CoreExtractor:
                         plane,
                         page_id=page.page_id,
                         page_number=logical_start,
+                        candidates=native_tables_by_page.get(page.page_id, []),
                     )
                 )
             blocks = _canonical_reading_order(blocks)
-            if _should_ocr_page(ocr_mode, page_atoms):
+            page_native_text_suspicious = bool(page_atoms) and (
+                document_native_text_suspicious or _has_suspicious_native_glyph_mapping(page_atoms)
+            )
+            if _should_ocr_page(
+                ocr_mode,
+                page_atoms,
+                native_text_suspicious=page_native_text_suspicious,
+            ):
                 ocr_pages = await asyncio.to_thread(
                     _ocr_logical_pages_for_pdf_page,
                     file_path,
@@ -1073,7 +1279,18 @@ class CoreExtractor:
                             locale=correction_locale,
                             pack_ids=correction_pack_ids,
                         )
-                        if blocks and len(ocr_pages) == 1:
+                        if page_native_text_suspicious:
+                            page_blocks = [
+                                replace(
+                                    block,
+                                    attrs={
+                                        **dict(block.attrs or {}),
+                                        "native_text_fallback_reason": "suspicious_glyph_mapping",
+                                    },
+                                )
+                                for block in page_blocks
+                            ]
+                        elif blocks and len(ocr_pages) == 1:
                             page_blocks = blocks + [
                                 replace(block, reading_order=len(blocks) + block.reading_order) for block in page_blocks
                             ]
@@ -1101,7 +1318,12 @@ class CoreExtractor:
                                 page_image=ocr_page.image,
                             )
                         )
+                    if page_native_text_suspicious:
+                        native_text_ocr_fallback_pages.append(source_page_number)
+                    report_page_complete()
                     continue
+                if page_native_text_suspicious:
+                    native_text_ocr_failed_pages.append(source_page_number)
 
             identity_matrix = rotation_matrix(float(page.width or 0.0), float(page.height or 0.0), 0)
             transform = _logical_page_transform(
@@ -1128,7 +1350,11 @@ class CoreExtractor:
                     page_image=None,
                 )
             )
+            report_page_complete()
+        if on_progress and selected_page_count == 0:
+            on_progress("page_extraction", 100.0, "No pages selected for extraction")
         table_count = sum(1 for page in pages for block in page.blocks if block.block_type == "table")
+        has_scanned, has_native = _content_acquisition_modes(pages)
         confidence_values: list[tuple[float, int]] = []
         for logical_page in pages:
             for block in logical_page.blocks:
@@ -1145,16 +1371,18 @@ class CoreExtractor:
         overall_confidence = (
             sum(confidence * weight for confidence, weight in confidence_values) / confidence_weight
             if confidence_weight
-            else (0.0 if any(page.is_scanned for page in pages) else 1.0)
+            else (0.0 if has_scanned else 1.0)
         )
-        has_scanned = any(page.is_scanned for page in pages)
-        has_native = any(not page.is_scanned for page in pages)
         native_candidates = list((getattr(plane.evidence, "indexes", None) or {}).get("table_candidates") or [])
         selected_source_pages = {int(page.page_number) for page in plane.pages if page.page_index in selected_indices}
         selected_candidate_count = sum(
             1 for candidate in native_candidates if int(candidate.get("page_number") or 0) in selected_source_pages
         )
         warnings = ["low_ocr_confidence"] if has_scanned and overall_confidence < 0.8 else []
+        if native_text_ocr_fallback_pages:
+            warnings.append("native_text_glyph_mapping_suspected")
+        if native_text_ocr_failed_pages:
+            warnings.append("native_text_glyph_mapping_suspected_ocr_failed")
         if selected_candidate_count > 0 and table_count == 0:
             warnings.append("native_table_evidence_not_reconstructed")
         extraction_method = "hybrid" if has_scanned and has_native else ("ocr" if has_scanned else "digital")
@@ -1185,6 +1413,8 @@ class CoreExtractor:
             "ocr_correction_country": correction_country,
             "ocr_correction_locale": correction_locale,
             "ocr_correction_pack_ids": list(correction_pack_ids),
+            "native_text_ocr_fallback_pages": native_text_ocr_fallback_pages,
+            "native_text_ocr_failed_pages": native_text_ocr_failed_pages,
             "page_split_mode": page_split_mode,
             "page_split_rotation": preferred_spread_rotation,
             "source_page_count": len(plane.pages),

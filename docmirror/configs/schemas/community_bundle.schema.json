@@ -1,10 +1,10 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://valuemapglobal.github.io/DocMirror/schemas/community_bundle.schema.json",
-  "title": "DocMirror Community Bundle JSON v3",
+  "title": "DocMirror Community Bundle JSON v3 / normalized v4 / business v5",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema", "document", "sections", "datasets", "files", "warnings"],
+  "required": ["schema", "document", "sections", "datasets", "reading", "files"],
   "properties": {
     "schema": {
       "type": "object",
@@ -12,15 +12,15 @@
       "required": ["name", "version", "edition", "domain", "support_level"],
       "properties": {
         "name": {"const": "docmirror.community"},
-        "version": {"const": "3.0.0"},
+        "version": {"enum": ["3.0.0", "4.0.0", "5.0.0"]},
         "edition": {"const": "community"},
         "domain": {"type": "string", "minLength": 1},
         "support_level": {"enum": ["ga", "beta", "generic", "unsupported"]}
       }
     },
-    "document": {
-      "type": "object",
-      "additionalProperties": false,
+      "document": {
+        "type": "object",
+        "additionalProperties": true,
       "required": ["id", "type", "title", "page_count", "language", "source_file", "units"],
       "properties": {
         "id": {"type": "string", "minLength": 1},
@@ -49,14 +49,25 @@
       "type": "array",
       "items": {"$ref": "#/$defs/dataset"}
     },
-    "files": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["content_md", "datasets_dir", "dataset_audit_csv"],
-      "properties": {
-        "content_md": {"type": "string", "pattern": "_content\\.md$"},
+    "reading": {"$ref": "#/$defs/reading"},
+      "files": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["content_md", "enhanced_reading_md", "datasets_dir", "dataset_audit_csv"],
+        "properties": {
+          "content_md": {"type": "string", "pattern": "_content\\.md$"},
+        "enhanced_reading_md": {"type": "string", "pattern": "_enhanced_reading\\.md$"},
         "datasets_dir": {"type": "string", "pattern": "_datasets$"},
         "dataset_audit_csv": {"type": "string", "pattern": "_datasets/_audit_cells\\.csv$"}
+      }
+    },
+    "extraction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["route", "warnings"],
+      "properties": {
+        "route": {"const": "digital"},
+        "warnings": {"$ref": "#/properties/warnings"}
       }
     },
     "warnings": {
@@ -76,7 +87,131 @@
       }
     }
   },
+  "allOf": [
+    {
+      "if": {"properties": {"schema": {"properties": {"version": {"const": "5.0.0"}}}}},
+      "then": {
+        "required": ["extraction"],
+        "properties": {
+          "schema": {"properties": {"domain": {"const": "bank_statement"}}},
+          "reading": {
+            "required": ["presentation", "privacy_mode"],
+            "properties": {"presentation": {"const": "bank_business"}, "privacy_mode": {"const": "full"}}
+          },
+          "warnings": false,
+          "datasets": {"items": {"properties": {
+            "primary_key": {"const": "extraction.record_id"},
+            "storage_role": false,
+            "record_path": false,
+            "columns": {"items": {"properties": {"raw_available": false, "evidence_available": false}}},
+            "rows": {"items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["normalized", "extraction"],
+              "properties": {
+                "normalized": {
+                  "type": "object",
+                  "propertyNames": {"not": {"enum": [
+                    "additional_fields", "statement_header_id", "style_id", "style_confidence",
+                    "parser_chain", "institution_hint", "secondary_styles", "reconstruction_source",
+                    "expected_primary_rows", "extracted_rows", "coverage_ratio", "institution_authority",
+                    "pipe_parse_failed", "canonical_expected", "canonical_extracted", "canonical_ratio",
+                    "extract_status", "blo_tables_parsed", "blo_tables_skipped", "extraction_route",
+                    "document_scene_refined", "layout_profile_id_refined", "layout_profile_refine_confidence",
+                    "classification_source", "doc_type_hint_source", "user_doc_type_hint", "user_doc_type_hint_strength",
+                    "mirror_expected_data_rows", "mirror_ltqg_enabled", "mirror_ltqg_export_tables",
+                    "mirror_ltqg_passed_tables", "mirror_ltqg_raw_max_rows", "mirror_ltqg_skipped_tables",
+                    "mirror_quarantined_logical_count", "mirror_quarantined_physical_count",
+                    "counterparty_status", "source_header_page_label"
+                  ]}}
+                },
+                "extraction": {"$ref": "#/$defs/recordExtraction"}
+              }
+            }}
+          }}}
+        }
+      },
+      "else": {
+        "required": ["warnings"],
+        "properties": {
+          "extraction": false,
+          "datasets": {"items": {"properties": {
+            "primary_key": {"const": "record_id"},
+            "columns": {"items": {"required": ["raw_available", "evidence_available"]}},
+            "rows": {"items": {"required": ["record_id"]}}
+          }}}
+        },
+        "allOf": [{
+          "if": {"properties": {
+            "schema": {"properties": {"version": {"const": "4.0.0"}}},
+            "document": {"properties": {"type": {"const": "personal_credit_report_brief"}}}
+          }},
+          "then": {},
+          "else": {"properties": {
+            "datasets": {"items": {"properties": {
+              "rows": {"items": {"required": ["source"]}}
+            }}}
+          }}
+        }]
+      }
+    },
+    {
+      "if": {"properties": {"schema": {"properties": {"version": {"const": "3.0.0"}}}}},
+      "then": {
+        "properties": {
+          "datasets": {"items": {"properties": {"rows": {"items": {"required": ["canonical_raw", "raw"]}}}}},
+          "sections": {"items": {
+            "properties": {
+              "items": {"items": {"required": ["raw"]}},
+              "groups": {"items": {"properties": {"items": {"items": {"required": ["raw"]}}}}}
+            }
+          }}
+        }
+      },
+      "else": {
+        "properties": {
+          "datasets": {"items": {"properties": {"rows": {"items": {
+            "properties": {
+              "canonical_raw": false,
+              "raw": false,
+              "normalized": {"properties": {
+                "additional_fields": {"type": "array", "items": {"$ref": "#/$defs/additionalField"}}
+              }}
+            }
+          }}}}},
+          "sections": {"items": {
+            "properties": {
+              "items": {"items": {"properties": {"raw": false}}},
+              "groups": {"items": {"properties": {"items": {"items": {"properties": {"raw": false}}}}}}
+            }
+          }}
+        }
+      }
+    }
+  ],
   "$defs": {
+    "recordExtraction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["record_id"],
+      "properties": {
+        "record_id": {"type": "string", "minLength": 1},
+        "page_range": {"$ref": "#/$defs/pageRange"},
+        "statement_header_id": {"type": "string", "minLength": 1},
+        "confidence": {"type": ["number", "string"]},
+        "review": {"type": "object"}
+      }
+    },
+    "additionalField": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "value"],
+      "properties": {
+        "name": {"type": "string"},
+        "field": {"type": "string", "minLength": 1},
+        "value": {}
+      }
+    },
     "pageRange": {
       "type": "array",
       "prefixItems": [
@@ -86,22 +221,46 @@
       "minItems": 2,
       "maxItems": 2
     },
-    "item": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["key", "label", "value", "raw", "type"],
+      "item": {
+        "type": "object",
+        "additionalProperties": true,
+      "required": ["key", "label", "value", "type"],
       "properties": {
         "key": {"type": "string", "minLength": 1},
         "label": {"type": "string"},
         "value": {},
         "raw": {"type": "string"},
-        "type": {"enum": ["string", "integer", "decimal", "money", "date", "datetime", "boolean", "enum", "text"]},
-        "unit": {"type": "string"}
+        "additional_values": {"type": "array"},
+        "type": {"enum": ["string", "integer", "decimal", "money", "date", "datetime", "boolean", "enum", "text", "array", "object", "json"]},
+        "unit": {"type": "string"},
+        "source": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "page_range": {"$ref": "#/$defs/pageRange"},
+            "bbox": {
+              "type": "array",
+              "items": {"type": "number"},
+              "minItems": 4,
+              "maxItems": 4
+            },
+            "evidence_ids": {"type": "array", "items": {"type": "string"}},
+            "source_refs": {"type": "array", "items": {"type": "object", "additionalProperties": true}},
+            "source_kind": {"type": "string"}
+          }
+        },
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "review": {
+          "oneOf": [
+            {"enum": ["auto_accepted", "manual_optional", "needs_review", "needs_evidence"]},
+            {"type": "object", "additionalProperties": true}
+          ]
+        }
       }
     },
-    "group": {
-      "type": "object",
-      "additionalProperties": false,
+      "group": {
+        "type": "object",
+        "additionalProperties": true,
       "required": ["key", "label", "items"],
       "properties": {
         "key": {"type": "string", "minLength": 1},
@@ -109,38 +268,54 @@
         "items": {"type": "array", "items": {"$ref": "#/$defs/item"}}
       }
     },
-    "section": {
-      "type": "object",
-      "additionalProperties": false,
+      "section": {
+        "type": "object",
+        "additionalProperties": true,
       "required": ["id", "title", "type", "page_range", "items", "groups", "dataset_refs"],
       "properties": {
         "id": {"type": "string", "minLength": 1},
         "title": {"type": "string"},
         "type": {"type": "string", "minLength": 1},
         "page_range": {"$ref": "#/$defs/pageRange"},
-        "items": {"type": "array", "items": {"$ref": "#/$defs/item"}},
-        "groups": {"type": "array", "items": {"$ref": "#/$defs/group"}},
-        "dataset_refs": {"type": "array", "items": {"type": "string"}, "uniqueItems": true}
+        "items": {
+          "type": "array",
+          "description": "Scalar section facts only; dataset rows must not be embedded here.",
+          "items": {"$ref": "#/$defs/item"}
+        },
+        "groups": {
+          "type": "array",
+          "description": "Grouped section facts only; dataset rows must not be embedded here.",
+          "items": {"$ref": "#/$defs/group"}
+        },
+        "dataset_refs": {
+          "type": "array",
+          "description": "References to canonical records stored in the top-level datasets array.",
+          "items": {"type": "string"},
+          "uniqueItems": true
+        }
       }
     },
-    "column": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["key", "label", "type", "nullable", "raw_available", "evidence_available"],
+      "column": {
+        "type": "object",
+        "additionalProperties": true,
+      "required": ["key", "label", "type", "nullable"],
       "properties": {
         "key": {"type": "string", "minLength": 1},
         "label": {"type": "string"},
-        "type": {"enum": ["string", "integer", "decimal", "money", "date", "datetime", "boolean", "enum", "text"]},
+        "type": {"enum": ["string", "integer", "decimal", "money", "date", "datetime", "boolean", "enum", "text", "array", "object", "json"]},
         "unit": {"type": "string"},
         "nullable": {"type": "boolean"},
         "raw_available": {"type": "boolean"},
-        "evidence_available": {"type": "boolean"}
+        "evidence_available": {"type": "boolean"},
+        "source_header": {"type": "string"},
+        "source_occurrence": {"type": "integer", "minimum": 1},
+        "canonical_field": {"type": "string", "minLength": 1}
       }
     },
-    "record": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["record_id", "normalized", "canonical_raw", "raw", "source"],
+      "record": {
+        "type": "object",
+        "additionalProperties": true,
+      "required": ["normalized"],
       "properties": {
         "record_id": {"type": "string", "minLength": 1},
         "normalized": {"type": "object", "additionalProperties": true},
@@ -165,9 +340,9 @@
         "basis": {"type": "string", "minLength": 1}
       }
     },
-    "dataset": {
-      "type": "object",
-      "additionalProperties": false,
+      "dataset": {
+        "type": "object",
+        "additionalProperties": true,
       "required": [
         "id", "name", "label", "type", "section_id", "csv", "row_count",
         "grain", "primary_key", "schema_version", "status", "columns", "completeness", "rows"
@@ -181,16 +356,59 @@
         "csv": {"type": "string", "pattern": "_datasets/[0-9a-z_]+\\.csv$"},
         "row_count": {"type": "integer", "minimum": 0},
         "grain": {"type": "string", "minLength": 1},
-        "primary_key": {"const": "record_id"},
+        "primary_key": {"enum": ["record_id", "extraction.record_id"]},
+        "storage_role": {"const": "canonical"},
+        "record_path": {"const": "rows"},
         "schema_version": {"const": "1.0"},
         "status": {"enum": ["complete", "empty", "partial", "failed"]},
         "columns": {"type": "array", "items": {"$ref": "#/$defs/column"}},
+        "omitted_normalized_fields": {
+          "type": "array",
+          "description": "Optional source-absent normalized fields omitted from records and the reading view; the column catalog remains complete.",
+          "items": {"type": "string", "minLength": 1},
+          "uniqueItems": true
+        },
         "completeness": {"$ref": "#/$defs/completeness"},
         "rows": {
           "type": "array",
-          "description": "Complete structured records for self-contained JSON API consumers.",
+          "description": "The sole canonical storage for this dataset's complete structured records.",
           "items": {"$ref": "#/$defs/record"}
         }
+      }
+    },
+      "readingTable": {
+        "type": "object",
+        "additionalProperties": true,
+      "required": ["id", "dataset_id", "section_id", "title", "column_keys", "row_count"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "dataset_id": {"type": "string", "minLength": 1},
+        "section_id": {"type": "string"},
+        "title": {"type": "string"},
+        "column_keys": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+        "row_count": {"type": "integer", "minimum": 0}
+      }
+    },
+      "readingFlowEntry": {
+        "type": "object",
+        "additionalProperties": true,
+      "required": ["order", "kind", "ref_id"],
+      "properties": {
+        "order": {"type": "integer", "minimum": 1},
+        "kind": {"enum": ["document", "section", "dataset"]},
+        "ref_id": {"type": "string"}
+      }
+    },
+      "reading": {
+        "type": "object",
+        "additionalProperties": true,
+      "required": ["version", "profile", "document_flow", "tables"],
+      "properties": {
+        "version": {"const": "1.0"},
+        "profile": {"const": "community"},
+        "privacy_mode": {"enum": ["full", "masked"]},
+        "document_flow": {"type": "array", "items": {"$ref": "#/$defs/readingFlowEntry"}},
+        "tables": {"type": "array", "items": {"$ref": "#/$defs/readingTable"}}
       }
     }
   }

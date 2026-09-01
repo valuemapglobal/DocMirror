@@ -40,11 +40,14 @@ def materialize_community_bundle(
     file_path: str = "",
     file_id: str = "001",
     document_id: str = "",
+    source_fingerprint: str = "",
+    parse_result_schema: str = "docmirror.sealed_parse_result.v1",
 ):
     """Restore Community renderer state and apply request-specific delivery names."""
+    from docmirror.output.bank_business_view import restore_business_records
     from docmirror.output.community_bundle import CommunityBundle, CommunityDataset
 
-    projected = copy.deepcopy(payload)
+    projected = restore_business_records(payload)
     document = dict(projected.get("document") or {})
     if document_id:
         document["id"] = document_id
@@ -67,9 +70,11 @@ def materialize_community_bundle(
         )
         document.setdefault("title", source_path.stem)
     files = dict(projected.get("files") or {})
+    files.pop("semantic_json", None)
     files.update(
         {
             "content_md": f"{file_id}_content.md",
+            "enhanced_reading_md": f"{file_id}_enhanced_reading.md",
             "datasets_dir": f"{file_id}_datasets",
             "dataset_audit_csv": f"{file_id}_datasets/_audit_cells.csv",
         }
@@ -83,6 +88,10 @@ def materialize_community_bundle(
         public["csv"] = f"{file_id}_datasets/{csv_name}"
         rows = [row for row in (raw_dataset.get("rows") or []) if isinstance(row, dict)]
         datasets.append(CommunityDataset(public=public, rows=rows))
+    domain = {"compatibility_projection": copy.deepcopy(projected.get("document") or {})}
+    privacy_mode = (projected.get("reading") or {}).get("privacy_mode")
+    if privacy_mode in {"full", "masked"}:
+        domain["extensions"] = {"enhanced_markdown": {"privacy_mode": privacy_mode}}
     return CommunityBundle(
         schema=dict(projected.get("schema") or {}),
         document=document,
@@ -91,7 +100,147 @@ def materialize_community_bundle(
         files=files,
         warnings=list(projected.get("warnings") or []),
         result=result,
+        source_fingerprint=source_fingerprint,
+        parse_result_schema=parse_result_schema,
+        classification={
+            "document_type": str((projected.get("schema") or {}).get("domain") or "generic"),
+            "projector_id": "community.compatibility_adapter",
+            "support_level": str((projected.get("schema") or {}).get("support_level") or "generic"),
+        },
+        domain=domain,
+        diagnostics={"materialized_from_community_json": True},
     )
+
+
+def build_community_bundle(
+    result,
+    full_text: str = "",
+    *,
+    file_path: str = "",
+    file_id: str = "001",
+    document_id: str = "",
+    on_progress: Callable[[str, float, str], None] | None = None,
+):
+    """Build the semantic Community bundle through the plugin boundary."""
+    from docmirror.models.schemas.registry import validate_projection_payload
+    from docmirror.models.sealed import SealedParseResult
+    from docmirror.plugins._base.projector import CommunityProjector
+    from docmirror.plugins._runtime.plugin_registry import registry
+
+    if not isinstance(result, SealedParseResult):
+        raise TypeError(f"build_community_bundle expects SealedParseResult; got {type(result).__name__}")
+    if not result.verify_integrity():
+        raise RuntimeError("Projector boundary violation: invalid sealed snapshot")
+    detected_type = str(result.to_read_view().entities.document_type or "generic")
+    registered_projector = registry.get_projector(
+        detected_type,
+        "community",
+    )
+    projector = registry.get_projector(
+        detected_type,
+        "community",
+        sealed_schema=result.schema_version,
+    )
+    fallback_reason = ""
+    if projector is None:
+        fallback_reason = (
+            "sealed_schema_unsupported" if registered_projector is not None else "community_projector_not_registered"
+        )
+        projector = registry.get_projector(
+            "generic",
+            "community",
+            sealed_schema=result.schema_version,
+        )
+    if projector is None:
+        raise RuntimeError("No Community projector is registered")
+
+    def _project(selected_projector):
+        project_bundle = getattr(selected_projector, "project_bundle", None)
+        derives_semantic = (
+            not isinstance(selected_projector, CommunityProjector)
+            or type(selected_projector).derive is not CommunityProjector.derive
+        )
+        if callable(project_bundle) and derives_semantic:
+            return project_bundle(
+                result,
+                file_path=file_path,
+                file_id=file_id,
+                document_id=document_id,
+            )
+        projected = selected_projector.project(result)
+        if projected is None:
+            return None
+        if not isinstance(projected, dict):
+            raise TypeError(f"{detected_type}:community projector must return dict or None")
+        return materialize_community_bundle(
+            projected,
+            result.to_read_view(),
+            file_path=file_path,
+            file_id=file_id,
+            document_id=document_id,
+            source_fingerprint=result.integrity_fingerprint,
+            parse_result_schema=result.schema_version,
+        )
+
+    bundle = _project(projector)
+    if bundle is None and str(getattr(projector, "domain_name", "") or "") != "generic":
+        fallback_reason = "community_projector_returned_none"
+        projector = registry.get_projector(
+            "generic",
+            "community",
+            sealed_schema=result.schema_version,
+        )
+        if projector is None:
+            raise RuntimeError("No generic Community fallback projector is registered")
+        bundle = _project(projector)
+    if bundle is None:
+        raise RuntimeError(f"{detected_type}:community projector returned no semantic bundle")
+    if fallback_reason:
+        fallback_message = (
+            f"Community projector unavailable for {detected_type!r} ({fallback_reason}); "
+            "generated from ParseResult via the generic projector."
+        )
+        bundle.schema["support_level"] = "generic"
+        bundle.classification.update(
+            {
+                "projector_id": "parse_result_fallback",
+                "support_level": "generic",
+                "fallback_reason": fallback_reason,
+                "fallback_from_document_type": detected_type,
+            }
+        )
+        bundle.diagnostics["community_fallback"] = {
+            "reason": fallback_reason,
+            "document_type": detected_type,
+            "source": "sealed_parse_result",
+        }
+        if not any(
+            warning.get("code") == "COMMUNITY_PARSE_RESULT_FALLBACK"
+            for warning in bundle.warnings
+            if isinstance(warning, dict)
+        ):
+            bundle.warnings.append(
+                {
+                    "code": "COMMUNITY_PARSE_RESULT_FALLBACK",
+                    "level": "warning",
+                    "message": fallback_message,
+                }
+            )
+    if not result.verify_integrity():
+        raise RuntimeError("Projector boundary violation: sealed snapshot changed")
+    bundle.render_markdown()
+    semantic = bundle.semantic_payload()
+    semantic_validation = validate_projection_payload("community_semantic", semantic)
+    if not semantic_validation.valid:
+        raise RuntimeError("Community semantic schema validation failed: " + "; ".join(semantic_validation.errors))
+    payload = bundle.json_payload(semantic)
+    validation = validate_projection_payload("community", payload)
+    if not validation.valid:
+        raise RuntimeError("Community schema validation failed: " + "; ".join(validation.errors))
+    conservation_issues = bundle.conservation_issues(payload=payload)
+    if conservation_issues:
+        raise RuntimeError("Community dataset conservation failed: " + "; ".join(conservation_issues))
+    return bundle
 
 
 def build_community_projection(
@@ -103,49 +252,17 @@ def build_community_projection(
     document_id: str = "",
     on_progress: Callable[[str, float, str], None] | None = None,
 ) -> dict | None:
-    """Build Community JSON through the post-seal PluginRegistry boundary."""
-    from docmirror.models.schemas.registry import validate_projection_payload
-    from docmirror.models.sealed import SealedParseResult
-    from docmirror.plugins._runtime.plugin_registry import registry
-
-    if not isinstance(result, SealedParseResult):
-        raise TypeError(f"build_community_projection expects SealedParseResult; got {type(result).__name__}")
-    if not result.verify_integrity():
-        raise RuntimeError("Projector boundary violation: invalid sealed snapshot")
-    detected_type = str(result.to_read_view().entities.document_type or "generic")
-    projector = registry.get_projector(
-        detected_type,
-        "community",
-        sealed_schema=result.schema_version,
-    )
-    if projector is None:
-        projector = registry.get_projector(
-            "generic",
-            "community",
-            sealed_schema=result.schema_version,
-        )
-    if projector is None:
-        raise RuntimeError("No Community projector is registered")
-    projected = projector.project(result)
-    if projected is None or not isinstance(projected, dict):
-        raise RuntimeError(f"{detected_type}:community projector returned no payload")
-    if not result.verify_integrity():
-        raise RuntimeError("Projector boundary violation: sealed snapshot changed")
-    bundle = materialize_community_bundle(
-        projected,
-        result.to_read_view(),
+    """Render Community JSON from the post-seal semantic bundle."""
+    bundle = build_community_bundle(
+        result,
+        full_text,
         file_path=file_path,
         file_id=file_id,
         document_id=document_id,
+        on_progress=on_progress,
     )
-    bundle.render_markdown()
-    payload = bundle.json_payload()
-    validation = validate_projection_payload("community", payload)
-    if not validation.valid:
-        raise RuntimeError("Community schema validation failed: " + "; ".join(validation.errors))
-    conservation_issues = bundle.conservation_issues(payload=payload)
-    if conservation_issues:
-        raise RuntimeError("Community dataset conservation failed: " + "; ".join(conservation_issues))
+    semantic = bundle.semantic_payload()
+    payload = bundle.json_payload(semantic)
     return payload
 
 
@@ -334,10 +451,9 @@ def build_all_projections(
     community_t0 = time.perf_counter()
     if on_progress:
         on_progress("community_plugin", 25.0, "Building Community projection...")
-    community = build_community_projection(sealed, file_path=file_path)
-    if community is None:
-        raise RuntimeError("Community projector returned no payload")
-    community_bundle = materialize_community_bundle(community, sealed.to_read_view())
+    community_bundle = build_community_bundle(sealed, file_path=file_path)
+    community_semantic = community_bundle.semantic_payload()
+    community = community_bundle.json_payload(community_semantic)
     if on_progress:
         on_progress("community_plugin", 100.0, "Community projection ready")
     timings["community_ms"] = (time.perf_counter() - community_t0) * 1000

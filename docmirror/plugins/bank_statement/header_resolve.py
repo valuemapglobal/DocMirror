@@ -58,6 +58,27 @@ STRICT_MIN_COLUMNS = 3
 RELAXED_MIN_COLUMNS = 2
 STRICT_LOOKAHEAD = 8
 RELAXED_LOOKAHEAD = 15
+_BANK_MATCH_TRANSLATION = str.maketrans(
+    {
+        "戶": "户",
+        "賬": "账",
+        "帳": "账",
+        "幣": "币",
+        "⼈": "人",
+        "⺠": "民",
+        "⾏": "行",
+        "⽌": "止",
+        "⽇": "日",
+        "⾦": "金",
+        "⼿": "手",
+    }
+)
+_TIME_VALUE_RE = re.compile(r"^(?:\d{6}|\d{1,2}:\d{2}(?::\d{2})?)$")
+_MONEY_VALUE_RE = re.compile(r"^[+-]?(?:[¥￥$])?\d[\d,]*\.\d{1,2}$")
+_TRANSACTION_MONEY_VALUE_RE = re.compile(r"^[+-]?(?:[¥￥$])?\d[\d,]*(?:\.\d{1,2})?$")
+_TRANSACTION_DATE_VALUE_RE = re.compile(
+    r"^(?:(?:19|20)\d{2}(?:[-/.]\d{1,2}){2}|(?:19|20)\d{6})(?:[ T]\d{1,2}:?\d{2}(?::?\d{2})?)?$"
+)
 
 
 @dataclass(frozen=True)
@@ -71,7 +92,7 @@ class HeaderMatch:
 
 @lru_cache(maxsize=2048)
 def normalize_header_cell(text: str) -> str:
-    cell = unicodedata.normalize("NFKC", str(text or "").strip())
+    cell = normalize_bank_matching_text(text).strip()
     if not cell:
         return cell
     profile = get_bank_layout_profile()
@@ -79,6 +100,43 @@ def normalize_header_cell(text: str) -> str:
     cell = _OCR_HEADER_ALIASES.get(cell, cell)
     cell = _PROFILE_TO_REGISTRY.get(cell, cell)
     return re.sub(r"[\s\n\r\t\u3000]", "", cell).replace("\u00a0", "")
+
+
+def normalize_bank_matching_text(text: str) -> str:
+    """Normalize compatibility glyphs for matching without changing source facts."""
+    return unicodedata.normalize("NFKC", str(text or "")).translate(_BANK_MATCH_TRANSLATION)
+
+
+def align_bank_ledger_row(headers: list[str], values: list[str]) -> list[str]:
+    """Restore one omitted optional time cell using only shared ledger semantics."""
+    if not headers or not values:
+        return list(values)
+    normalized_headers = [re.sub(r"\s+", "", normalize_bank_matching_text(header)) for header in headers]
+    time_index = next(
+        (index for index, header in enumerate(normalized_headers) if header in {"交易时间", "时间", "Time"}),
+        -1,
+    )
+    amount_index = next(
+        (
+            index
+            for index, header in enumerate(normalized_headers)
+            if any(marker in header for marker in ("交易金额", "发生额", "收入金额", "支出金额"))
+        ),
+        -1,
+    )
+    if time_index <= 0 or amount_index <= time_index or amount_index >= len(values):
+        return list(values)
+
+    time_value = re.sub(r"\s+", "", normalize_bank_matching_text(values[time_index]))
+    displaced_amount = re.sub(r"\s+", "", normalize_bank_matching_text(values[amount_index - 1]))
+    current_amount = re.sub(r"\s+", "", normalize_bank_matching_text(values[amount_index]))
+    if _TIME_VALUE_RE.fullmatch(time_value):
+        return list(values)
+    if not _MONEY_VALUE_RE.fullmatch(displaced_amount) or not _MONEY_VALUE_RE.fullmatch(current_amount):
+        return list(values)
+
+    aligned = [*values[:time_index], "", *values[time_index:]]
+    return aligned[: len(headers)]
 
 
 def canonical_key_for_field(field_name: str, registry: dict[str, Any]) -> str:
@@ -97,9 +155,56 @@ def _match_row(
     matcher = ColumnMatcher(registry)
     normalized_row = [normalize_header_cell(c) for c in row]
     col_map = matcher.match(normalized_row)
+    col_map = prefer_explicit_counterparty_columns(normalized_row, col_map, registry)
+    col_map = prefer_explicit_direction_column(normalized_row, col_map)
     if len(col_map) >= min_columns:
         return [str(c or "").strip() for c in row], col_map
     return None
+
+
+def prefer_explicit_counterparty_columns(
+    header_cells: list[str],
+    col_map: dict[str, int],
+    registry: dict[str, Any],
+) -> dict[str, int]:
+    """Let an exact counterparty header override an earlier fuzzy account match."""
+    resolved = dict(col_map)
+    for field_name in ("counter_account", "counter_party"):
+        variants: set[str] = set()
+        for canonical_name, mapping in registry.items():
+            if getattr(mapping, "field", "") != field_name:
+                continue
+            variants.add(normalize_header_cell(canonical_name))
+            variants.update(normalize_header_cell(alias) for alias in (getattr(mapping, "aliases", None) or []))
+        exact_index = next((index for index, cell in enumerate(header_cells) if cell in variants), None)
+        if exact_index is not None:
+            resolved[field_name] = exact_index
+    return resolved
+
+
+def prefer_explicit_direction_column(header_cells: list[str], col_map: dict[str, int]) -> dict[str, int]:
+    """Prefer a dedicated debit/credit flag over a transaction-type column."""
+    explicit_markers = {
+        "借贷",
+        "借/贷",
+        "借贷标志",
+        "收/支",
+        "收入/支出",
+        "方向",
+        "交易方向",
+        "dcflg",
+    }
+    explicit_index = next(
+        (
+            index
+            for index, cell in enumerate(header_cells)
+            if re.sub(r"\s+", "", str(cell or "")).lower() in explicit_markers
+        ),
+        None,
+    )
+    if explicit_index is None:
+        return col_map
+    return {**col_map, "direction": explicit_index}
 
 
 def best_header_match(
@@ -147,13 +252,14 @@ def detect_headers(
             min_columns=STRICT_MIN_COLUMNS,
         )
         if strict is not None:
-            return strict
-    return best_header_match(
+            return _merge_stacked_header_row(tables, strict, registry)
+    relaxed = best_header_match(
         tables,
         registry,
         max_rows=RELAXED_LOOKAHEAD,
         min_columns=RELAXED_MIN_COLUMNS,
     )
+    return _merge_stacked_header_row(tables, relaxed, registry) if relaxed is not None else None
 
 
 def registry_strict_header_match_count(
@@ -227,3 +333,60 @@ def has_split_debit_credit_headers(tables: list[list[list[str]]]) -> bool:
             if has_income and has_expense:
                 return True
     return False
+
+
+def _merge_stacked_header_row(
+    tables: list[list[list[str]]],
+    header: HeaderMatch,
+    registry: dict[str, Any],
+) -> HeaderMatch:
+    """Merge a parent header with an immediately following debit/credit subheader.
+
+    Corporate electronic statements commonly put ``Transaction Amount`` and
+    ``Counterparty Information`` in the first header row, then ``Debit/Credit``
+    and the counterparty subcolumns in the next row. Keeping the physical column
+    positions while combining both labels lets the existing split-column parser
+    retain every semantic column.
+    """
+    table = tables[header.table_index]
+    next_index = header.row_index + 1
+    if next_index >= len(table):
+        return header
+    child_row = [str(cell or "").strip() for cell in table[next_index]]
+    if _row_is_transaction_shaped(child_row):
+        # A transaction can legitimately contain both an expense marker and an
+        # income-looking counterparty/summary.  It must never be consumed as a
+        # debit/credit subheader merely because those words occur in different
+        # business cells.  Stacked header rows contain labels, not a valid
+        # transaction date plus monetary values.
+        return header
+    if not has_split_debit_credit_headers([[child_row]]):
+        return header
+
+    width = max(len(header.raw_headers), len(child_row))
+    merged_headers: list[str] = []
+    for column_index in range(width):
+        parent = header.raw_headers[column_index] if column_index < len(header.raw_headers) else ""
+        child = child_row[column_index] if column_index < len(child_row) else ""
+        if parent and child:
+            merged_headers.append(f"{parent}\n{child}")
+        else:
+            merged_headers.append(parent or child)
+
+    matched = _match_row(merged_headers, registry, min_columns=RELAXED_MIN_COLUMNS)
+    return HeaderMatch(
+        table_index=header.table_index,
+        row_index=header.row_index,
+        raw_headers=merged_headers,
+        col_map=matched[1] if matched is not None else header.col_map,
+        mode=header.mode,
+    )
+
+
+def _row_is_transaction_shaped(row: list[str]) -> bool:
+    """Return whether a prospective child header is clearly a ledger row."""
+
+    cells = [re.sub(r"\s+", "", normalize_bank_matching_text(cell)) for cell in row if str(cell or "").strip()]
+    has_date = any(_TRANSACTION_DATE_VALUE_RE.fullmatch(cell) for cell in cells)
+    monetary_cells = sum(bool(_TRANSACTION_MONEY_VALUE_RE.fullmatch(cell)) for cell in cells)
+    return has_date and monetary_cells >= 1

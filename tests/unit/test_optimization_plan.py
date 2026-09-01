@@ -54,9 +54,12 @@ def test_projection_schema_registry():
     registry = load_projection_registry()
     assert "mirror" in registry
     assert "community" in registry
+    assert "community_semantic" in registry
     assert get_projection_schema("mirror").version == "1.1"
-    assert get_projection_schema("community").version == "3.0.0"
-    assert get_projection_schema("community").compatibility == "current-major; explicit-v2-exporter-required"
+    assert get_projection_schema("community").version == "5.0.0"
+    assert get_projection_schema("community").compatibility == (
+        "v3-v4-supported; digital-bank-business-v5; explicit-v2-exporter-required"
+    )
     assert get_projection_schema("community_v2").version == "2.2"
 
 
@@ -82,8 +85,15 @@ def test_projection_schema_runtime_validation():
             },
             "sections": [],
             "datasets": [],
+            "reading": {
+                "version": "1.0",
+                "profile": "community",
+                "document_flow": [],
+                "tables": [],
+            },
             "files": {
                 "content_md": "001_content.md",
+                "enhanced_reading_md": "001_enhanced_reading.md",
                 "datasets_dir": "001_datasets",
                 "dataset_audit_csv": "001_datasets/_audit_cells.csv",
             },
